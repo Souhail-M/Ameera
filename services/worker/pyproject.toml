@@ -1,0 +1,15 @@
+[project]
+name = "ameera-worker"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "httpx>=0.28",
+  "trafilatura>=2.0",
+  "pymupdf>=1.26",
+  "psycopg[binary]>=3.2",
+]
+
+[project.optional-dependencies]
+# Heavy deps are installed by the Dockerfile from the right indexes (CPU torch, Paddle ARM index).
+ml = ["sentence-transformers>=5.0", "transformers>=4.57"]
+ocr-fallback = ["rapidocr>=3.10", "onnxruntime>=1.22"]

@@ -1,0 +1,96 @@
+# AMEERA — deployed by Coolify (Docker Compose build pack). Env comes from Coolify's UI or .env.
+# mem_limit values follow plan Q19's budget so one runaway service can't thrash the 12 GB box.
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    labels: { ameera.service: postgres } # scripts find containers by this label (Coolify renames them)
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ameera}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}
+      POSTGRES_DB: ${POSTGRES_DB:-ameera}
+    command: >
+      postgres -c shared_buffers=512MB -c work_mem=16MB -c maintenance_work_mem=256MB
+               -c effective_cache_size=2GB -c max_connections=40
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      retries: 10
+    mem_limit: 2g
+
+  worker:
+    labels: { ameera.service: worker } # scripts find containers by this label (Coolify renames them)
+    build:
+      context: .
+      dockerfile: services/worker/Dockerfile
+      args:
+        OCR_ENGINE: ${OCR_ENGINE:-paddle}
+        WITH_ML: "1"
+    restart: unless-stopped
+    user: "1000:1000" # same uid as web (node) so both can write /data; setup.sh chowns the host dirs
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ameera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ameera}
+      DATA_DIR: /data
+      HOME: /models/home
+      OCR_LANG: ${OCR_LANG:-fr}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-google/embeddinggemma-2}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-768}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
+      HF_TOKEN: ${HF_TOKEN:-}
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - ${HOST_DATA_DIR:-/data/ameera}:/data
+      - ${HOST_MODELS_DIR:-/data/ameera-models}:/models
+    depends_on:
+      postgres: { condition: service_healthy }
+    mem_limit: 4g
+
+  web:
+    labels: { ameera.service: web } # scripts find containers by this label (Coolify renames them)
+    build:
+      context: ./apps/web
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ameera}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ameera}
+      DATA_DIR: /data
+      AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET requis}
+      AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:?AUTH_PASSWORD_HASH requis}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      OLLAMA_BASE_URL: http://ollama:11434
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+    volumes:
+      - ${HOST_DATA_DIR:-/data/ameera}:/data
+    expose: ["3000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      retries: 3
+    mem_limit: 768m
+
+  ollama:
+    image: ollama/ollama:latest
+    labels: { ameera.service: ollama } # scripts find containers by this label (Coolify renames them)
+    restart: unless-stopped
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: 5m
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      retries: 3
+    mem_limit: 5g
+
+volumes:
+  pgdata:
+  ollama:
