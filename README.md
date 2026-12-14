@@ -4,7 +4,7 @@ Base de connaissance personnelle, auto-hébergée, mono-utilisateur.
 
 Tu captures des liens, PDF, images, notes et repos GitHub. AMEERA les lit (OCR si besoin), en extrait des **claims sourcés**, les compare selon **tes critères**, et te laisse les interroger dans un **chat qui cite ses sources**. Rien de privé ne part chez un fournisseur d'IA.
 
-> Statut : **S1–S4** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims), embeddings, santé, backups, revue (accepter/rejeter sources, entités et claims, fusion réversible), signalement des quasi-doublons. Recherche hybride et chat arrivent ensuite. Décisions : [`docs/adr.md`](docs/adr.md).
+> Statut : **S1–S5** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims, thèmes, propositions de catégories), embeddings, santé, backups, revue (accepter/rejeter sources, entités, claims et catégories, fusion réversible), signalement des quasi-doublons, Library (fiches entités et thèmes), Réglages → Critères (éditeur YAML/Markdown, révisions immuables). Recherche hybride et chat arrivent ensuite. Décisions : [`docs/adr.md`](docs/adr.md).
 
 ## Comment ça marche
 
@@ -47,7 +47,7 @@ packages/db/         migrations SQL (appliquées par le worker au démarrage)
 infra/oracle/        setup.sh — bootstrap de la VM (swap, dossiers, clé de backup, cron)
 infra/drills/        drills : OCR, embeddings, RAM, extraction (`extract_drill.py [gemini|local]`)
 infra/backup/        backup chiffré age → repo GitHub privé, + restore drill
-docs/adr.md          ADR-001..017
+docs/adr.md          ADR-001..018
 ```
 
 Services Compose : `web`, `worker`, `postgres` (pgvector pg17), `ollama`. Chacun a un `mem_limit`.
