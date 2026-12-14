@@ -14,7 +14,7 @@ trap 'kill $WATCH 2>/dev/null || true' EXIT
 
 echo "== base: $(sample) Mo utilisés"
 echo "== Qwen (charge le modèle et le garde 5 min)"
-docker exec "$(svc ollama)" ollama run "${OLLAMA_MODEL:-qwen3:4b}" "Réponds uniquement: OK" >/dev/null
+docker exec "$(svc ollama)" ollama run "${OLLAMA_MODEL:-hf.co/LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0}" "Réponds uniquement: OK" >/dev/null
 echo "== embedder + OCR en parallèle de Qwen chargé"
 docker exec "$(svc worker)" python drills/embed_drill.py
 docker exec "$(svc worker)" python drills/ocr_drill.py || true

@@ -56,7 +56,16 @@ Réponds uniquement avec le JSON demandé, dans la langue du document.
 Ne rien inventer. Si rien n'est vérifiable, claims = []."""
 
 
+_DASHES = str.maketrans({c: "-" for c in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"})
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+                         "\u00ab": '"', "\u00bb": '"', "\u00a0": " ", "\u202f": " "})
+
+
 def _norm(s: str) -> str:
+    # Compare rendered text: models quote visible words (no Markdown markers, Unicode dashes/quotes folded).
+    s = unicodedata.normalize("NFKC", s).translate(_DASHES).translate(_QUOTES)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)  # [label](url) -> label
+    s = re.sub(r"[*`]+", "", s)  # bold/code markers
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
@@ -204,7 +213,7 @@ def enrich(conn, source: dict) -> None:
     prompt = f"Titre : {source['title'] or '(sans titre)'}\n\n<document>\n{text}\n</document>"
     raw, prov, model, usage = llm.generate_json(provider, system, prompt, SCHEMA)
     data = validate(raw, text, set(cat_by_slug))
-    if prov == "ollama":  # a 4B model is overconfident (everything came back "high" in the S3 test): cap it
+    if prov == "ollama":  # local models are overconfident (everything came back "high" in the S3 test): cap it
         for c in data["claims"]:
             c["confidence"] = "medium" if c["confidence"] == "high" else c["confidence"]
 

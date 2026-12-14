@@ -13,11 +13,11 @@ import httpx
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODELS = [m for m in (os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"), os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash")) if m]
 OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b")
-# CPU Qwen runs ~12 tok/s prefill and ~2 tok/s decode on 2 ARM cores: keep prompts short, outputs capped,
-# and the HTTP timeout under the 15-min job lease.
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "hf.co/LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0")
+# Bench on 2 ARM cores: LFM3-1.7B ~50-130 tok/s prefill, ~12-13 tok/s decode (qwen3:4b was ~3 tok/s decode).
+# 1600 tokens covers the schema-constrained JSON (EN doc used 1151); keep the HTTP timeout under the 15-min lease.
 LOCAL_MAX_CHARS = int(os.environ.get("LOCAL_MAX_CHARS", "6000"))
-LOCAL_NUM_PREDICT = int(os.environ.get("LOCAL_NUM_PREDICT", "900"))
+LOCAL_NUM_PREDICT = int(os.environ.get("LOCAL_NUM_PREDICT", "1600"))
 LOCAL_TIMEOUT = 840
 GEMINI_MAX_CHARS = 60000
 

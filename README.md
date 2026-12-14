@@ -21,18 +21,18 @@ Chaque contenu porte une **sensibilité** (`public`, `private`, `secret`) qui d�
 | Sensibilité | LLM | Pourquoi |
 |---|---|---|
 | `public` | Gemini (`gemini-3.5-flash-lite`, repli `3.8-flash`) | Gratuit et rapide ; le free tier sert à entraîner Google, donc public seulement |
-| `private` (défaut) | `qwen3:4b` local via Ollama | Ne quitte jamais la machine |
+| `private` (défaut) | LFM3-1.7B local via Ollama | Ne quitte jamais la machine |
 | `secret` | aucun | Indexé localement, jamais envoyé à un LLM |
 
-Un claim n'est gardé que si son entité a été extraite **et** si sa citation figure mot pour mot dans le texte envoyé au modèle. Les claims du modèle local sont plafonnés à `medium` (un 4B se croit toujours sûr de lui). Entités `proposed` et claims restent à valider en revue.
+Un claim n'est gardé que si son entité a été extraite **et** si sa citation figure mot pour mot dans le texte envoyé au modèle. La comparaison ignore le rendu Markdown (`**`, backticks, liens) et les variantes Unicode (tirets, guillemets, espaces insécables) : c'est le texte visible qui doit correspondre. Les claims du modèle local sont plafonnés à `medium` (un petit modèle se croit toujours sûr de lui). Entités `proposed` et claims restent à valider en revue.
 
-Le chat suit la sensibilité **max** des passages récupérés : un seul passage privé → Qwen local.
+Le chat suit la sensibilité **max** des passages récupérés : un seul passage privé → LLM local.
 
 ## Modèles locaux
 
 | Rôle | Modèle | RAM | Note |
 |---|---|---|---|
-| Chat + extraction privés | `qwen3:4b` (Ollama) | ~3,5 Go | **Mesuré : ~2 tok/s en génération, ~12 tok/s en prefill** sur 2 cœurs ARM. Une note courte = ~3,5 min ; l'entrée est tronquée à 6000 caractères (`LOCAL_MAX_CHARS`). Un job lourd à la fois, les captures passent avant |
+| Chat + extraction privés | `hf.co/LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0` (Ollama) | ~1 Go de poids | **Mesuré sur la VM (2 cœurs ARM) : ~12-13 tok/s en génération, 50-130 tok/s en prefill** ; extraction complète en 51 s (doc FR) à 116 s (doc EN). `qwen3:4b` faisait ~2,6-3,4 tok/s (231-404 s). Entrée tronquée à 6000 caractères (`LOCAL_MAX_CHARS`), sortie plafonnée à 1600 tokens (`LOCAL_NUM_PREDICT`). Licence LFM Open v1.0 (gratuite usage perso). Un job lourd à la fois, les captures passent avant |
 | Embeddings (recherche, RAG, doublons) | `google/embeddinggemma-2`, 768 dims, **fp32**, **texte seul** | ~2,6 Go de pic | `config_kwargs={vision_config: None, audio_config: None}` : 4,5 → 2,6 Go. ~150 tokens/s. Jamais fp16 (NaN) |
 | OCR | PP-OCRv6, repli `rapidocr` | ~1 Go | `OCR_ENGINE=rapidocr` si Paddle échoue sur ARM |
 
@@ -88,7 +88,7 @@ Ajoute la clé publique affichée en **Deploy key avec écriture** sur le repo d
 ### 4. Modèles et drills
 
 ```bash
-sudo bash /opt/ameera/infra/oracle/setup.sh models   # pull qwen3:4b, EmbeddingGemma, test OCR, /api/health
+sudo bash /opt/ameera/infra/oracle/setup.sh models   # pull LFM3-1.7B, EmbeddingGemma, test OCR, /api/health
 sudo bash /opt/ameera/infra/oracle/setup.sh drills   # drill RAM + premier backup chiffré
 # restore drill : copie TEMPORAIREMENT ta clé privée, puis :
 sudo AGE_IDENTITY_FILE=/root/age.key bash /opt/ameera/infra/backup/restore_drill.sh && sudo shred -u /root/age.key

@@ -74,6 +74,20 @@ def test_claim_quote_must_be_verbatim_modulo_case_and_whitespace():
     assert [c["attribute"] for c in out["claims"]] == ["license", "ram"]
 
 
+def test_claim_quote_matches_rendered_markdown_and_unicode():
+    doc = ("**Granite Docling V2 2B** is a `compact` model \u2014 1 \u2212 NED.\n"
+           "See [docling-core](https://x.y) and mixed Chinese\u2013English\u00a0pages.")
+    ents = [{"name": "Granite Docling V2 2B", "kind": "model"}]
+    cs = [claim(entity="Granite Docling V2 2B", attribute="accuracy",
+                quote="Granite Docling V2 2B is a compact model - 1 - NED."),
+          claim(entity="Granite Docling V2 2B", attribute="links",
+                quote="See docling-core and mixed Chinese-English pages."),
+          claim(entity="Granite Docling V2 2B", attribute="invented",
+                quote="Granite Docling V2 2B is a huge model - 1 - NED.")]
+    out = validate(raw(cs, ents), doc)
+    assert [c["attribute"] for c in out["claims"]] == ["accuracy", "links"]
+
+
 def test_claim_unknown_or_missing_entity_dropped():
     cs = [claim(entity="Inconnu"), claim(entity=None), claim(entity=""), claim(entity="qwen3 4b")]
     out = validate(raw(cs), DOC)

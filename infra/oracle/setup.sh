@@ -96,8 +96,8 @@ host() {
 
 models() {
   . "$REPO_DIR/infra/lib.sh"
-  say "Qwen local (plan Q17)"
-  model=$(grep -E '^OLLAMA_MODEL=' "$REPO_DIR/.env" 2>/dev/null | cut -d= -f2); model="${model:-qwen3:4b}"
+  say "LLM local (plan Q17, ADR-019)"
+  model=$(grep -E '^OLLAMA_MODEL=' "$REPO_DIR/.env" 2>/dev/null | cut -d= -f2); model="${model:-hf.co/LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0}"
   docker exec "$(svc ollama)" ollama pull "$model"
   docker exec "$(svc ollama)" ollama run "$model" "Réponds uniquement: OK"
 
