@@ -39,8 +39,8 @@ def resolve(host: str, port: int) -> str:
     return ips[0]
 
 
-def safe_get(url: str) -> tuple[str, str, bytes]:
-    """Returns (final_url, content_type, body)."""
+def safe_get(url: str, headers: dict | None = None) -> tuple[str, str, bytes]:
+    """Returns (final_url, content_type, body). `headers` override the defaults (not Host)."""
     with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
         for _ in range(MAX_REDIRECTS + 1):
             parts = urlsplit(url)
@@ -52,7 +52,7 @@ def safe_get(url: str) -> tuple[str, str, bytes]:
             pinned = urlunsplit((parts.scheme, f"{ip_host}:{port}", parts.path or "/", parts.query, ""))
             req = client.build_request(
                 "GET", pinned,
-                headers={"Host": parts.netloc, "User-Agent": UA, "Accept": "text/html,application/pdf,*/*;q=0.5"},
+                headers={"User-Agent": UA, "Accept": "text/html,application/pdf,*/*;q=0.5", **(headers or {}), "Host": parts.netloc},
                 extensions={"sni_hostname": parts.hostname},
             )
             resp = client.send(req, stream=True)

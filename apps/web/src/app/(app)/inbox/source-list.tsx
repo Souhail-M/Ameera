@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Globe, Image as ImageIcon, Inbox, NotebookPen, RotateCw, Shield } from "lucide-react";
+import { FileText, FolderGit2, Globe, Image as ImageIcon, Inbox, NotebookPen, RotateCw, Shield } from "lucide-react";
 import { motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useTransition } from "react";
@@ -20,7 +20,7 @@ export type SourceRow = {
   duplicate_of: string | null;
 };
 
-const ICONS: Record<string, typeof Globe> = { url: Globe, pdf: FileText, image: ImageIcon, note: NotebookPen, text: NotebookPen, repo: Globe };
+const ICONS: Record<string, typeof Globe> = { url: Globe, pdf: FileText, image: ImageIcon, note: NotebookPen, text: NotebookPen, repo: FolderGit2 };
 const IN_FLIGHT = new Set(["captured", "processing"]);
 const rtf = new Intl.RelativeTimeFormat("fr", { numeric: "auto" });
 

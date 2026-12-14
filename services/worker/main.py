@@ -1,6 +1,7 @@
 """AMEERA worker: migrations at boot, then a Postgres job loop (FOR UPDATE SKIP LOCKED + 15-min lease).
 
-Lot 1 handlers: fetch (URL), file (uploaded PDF/image), note (text). Extraction/embeddings land in S3.
+Handlers: fetch (web page, PDF, image or GitHub repo by URL), file (uploaded PDF/image), note (text).
+Scanned PDFs and images go through OCR. Extraction/embeddings land in S3.
 """
 import hashlib
 import json
@@ -15,6 +16,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from extract import image_ext, ocr_image, pdf_extract
+from github import RateLimited, fetch_repo, parse_repo
 from ssrf import Blocked, safe_get
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -51,38 +54,27 @@ def store_snapshot(data: bytes, ext: str) -> tuple[str, str]:
     return h, rel
 
 
-def pdf_text(data: bytes) -> str:
-    import pymupdf
-
-    with pymupdf.open(stream=data, filetype="pdf") as doc:
-        return "\n\n".join(page.get_text() for page in doc)
-
-
-def ocr_image(path: Path) -> str:
-    # S2 drill decides PP-OCRv6 vs rapidocr (plan Q16). Lot 1: use whichever is installed.
-    try:
-        from paddleocr import PaddleOCR
-
-        res = PaddleOCR(lang=os.environ.get("OCR_LANG", "fr")).predict(str(path))
-        return "\n".join(t for r in res for t in r["rec_texts"])
-    except ImportError:
-        pass
-    try:
-        from rapidocr import RapidOCR
-
-        out = RapidOCR()(str(path))
-        return "\n".join(out.txts or [])
-    except ImportError:
-        raise RuntimeError("Aucun moteur OCR installé (paddleocr ou rapidocr) — voir infra/drills/ocr_drill.py")
-
-
 def handle_fetch(conn, source: dict) -> dict:
-    import trafilatura
+    repo = parse_repo(source["url"])
+    if repo:
+        snap, fields = fetch_repo(*repo)
+        h, rel = store_snapshot(snap, "json")
+        return {**fields, "content_hash": h, "snapshot_path": rel}
 
     final_url, ctype, body = safe_get(source["url"])
-    if "pdf" in ctype or final_url.lower().endswith(".pdf"):
+    if body[:5] == b"%PDF-":
         h, rel = store_snapshot(body, "pdf")
-        return {"kind": "pdf", "content_hash": h, "snapshot_path": rel, "content_text": pdf_text(body), "canonical_url": final_url}
+        return {"kind": "pdf", "content_hash": h, "snapshot_path": rel, "canonical_url": final_url, **pdf_extract(body)}
+    ext = image_ext(body)
+    if ext:
+        h, rel = store_snapshot(body, ext)
+        return {"kind": "image", "content_hash": h, "snapshot_path": rel, "canonical_url": final_url,
+                "content_text": ocr_image(DATA_DIR / rel)}
+    if "html" not in ctype and "text" not in ctype and "xml" not in ctype:
+        raise Blocked(f"Type de contenu non pris en charge : {ctype.split(';')[0] or 'inconnu'}")
+
+    import trafilatura
+
     h, rel = store_snapshot(body, "html")
     html = body.decode("utf-8", errors="replace")
     doc = trafilatura.bare_extraction(html, url=final_url, with_metadata=True, include_formatting=True)
@@ -91,17 +83,16 @@ def handle_fetch(conn, source: dict) -> dict:
     return {
         "content_hash": h, "snapshot_path": rel, "content_text": doc.text, "canonical_url": final_url,
         "title": doc.title, "author": doc.author, "language": getattr(doc, "language", None),
+        "published_at": doc.date or None,
     }
 
 
 def handle_file(conn, source: dict) -> dict:
     p = DATA_DIR / source["snapshot_path"]
-    data = p.read_bytes()
     if source["kind"] == "pdf":
-        text = pdf_text(data)
-        if len(text.strip()) < 50:  # scanned PDF -> OCR in S2
-            raise RuntimeError("PDF sans couche texte : OCR des PDF scannés arrive en S2")
-        return {"content_text": text}
+        fields = pdf_extract(p.read_bytes())
+        fields.pop("title", None)  # keep the uploaded filename as title
+        return fields
     return {"content_text": ocr_image(p)}
 
 
@@ -141,8 +132,10 @@ def run_job(conn, job: dict) -> None:
                 (fields["content_hash"], sid),
             ).fetchone()
         fields["status"] = "superseded" if dup else "needs_review"
+        meta = {**source["metadata"], **fields.pop("metadata", {})}
         if dup:
-            fields["metadata"] = Jsonb({**source["metadata"], "duplicate_of": str(dup["id"])})
+            meta["duplicate_of"] = str(dup["id"])
+        fields["metadata"] = Jsonb(meta)
         sets = ", ".join(f"{k}=%s" for k in fields)
         conn.execute(f"UPDATE sources SET {sets}, updated_at=now() WHERE id=%s", (*fields.values(), sid))
         conn.execute("UPDATE jobs SET status='done', locked_by=NULL, updated_at=now() WHERE id=%s", (job["id"],))
@@ -150,12 +143,16 @@ def run_job(conn, job: dict) -> None:
         log("job done", job=str(job["id"]), type=job["type"], status=fields["status"])
     except Exception as e:  # noqa: BLE001 — every failure must surface in Inbox
         conn.rollback()
-        permanent = isinstance(e, Blocked) or job["attempts"] >= MAX_ATTEMPTS
+        limited = isinstance(e, RateLimited)  # not the source's fault: wait out the hourly window, keep attempts
+        permanent = not limited and (isinstance(e, Blocked) or job["attempts"] >= MAX_ATTEMPTS)
         msg = f"{type(e).__name__}: {e}"[:500]
         conn.execute(
             """UPDATE jobs SET status=%s, error=%s, locked_by=NULL,
-               run_after = now() + (interval '1 minute' * power(2, attempts)), updated_at=now() WHERE id=%s""",
-            ("dead" if permanent else "queued", msg, job["id"]),
+               attempts = attempts - %s::int,
+               run_after = now() + CASE WHEN %s THEN interval '30 minutes'
+                                        ELSE interval '1 minute' * power(2, attempts) END,
+               updated_at=now() WHERE id=%s""",
+            ("dead" if permanent else "queued", msg, int(limited), limited, job["id"]),
         )
         conn.execute(
             "UPDATE sources SET status=%s, error=%s, updated_at=now() WHERE id=%s",
