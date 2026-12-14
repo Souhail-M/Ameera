@@ -20,15 +20,16 @@ tar -C "$WORK" -cf - db.dump data.tgz | age -r "$AGE_RECIPIENT" -o "$WORK/ameera
 [ -d "$REPO/.git" ] || git clone "$BACKUP_GIT_REPO" "$REPO"
 mkdir -p "$REPO/daily" "$REPO/weekly"
 cp "$WORK/ameera-$TS.tar.age" "$REPO/daily/"
-[ "$(date -u +%u)" = "7" ] && cp "$WORK/ameera-$TS.tar.age" "$REPO/weekly/"
+if [ "$(date -u +%u)" = "7" ]; then cp "$WORK/ameera-$TS.tar.age" "$REPO/weekly/"; fi
 # Retention 7 daily / 4 weekly (plan §14).
-ls -1t "$REPO/daily"/*.age | tail -n +8 | xargs -r rm --
-ls -1t "$REPO/weekly"/*.age 2>/dev/null | tail -n +5 | xargs -r rm --
+# `|| true`: with pipefail, ls on an empty dir (first runs) would abort the script.
+ls -1t "$REPO/daily"/*.age 2>/dev/null | tail -n +8 | xargs -r rm -- || true
+ls -1t "$REPO/weekly"/*.age 2>/dev/null | tail -n +5 | xargs -r rm -- || true
 
 cd "$REPO"
 git add -A
 git -c user.name=ameera-backup -c user.email=backup@localhost commit -qm "backup $TS"
-git push -q
+git push -q origin HEAD:main  # explicit: a fresh clone of an empty repo has no upstream
 # ponytail: deleted files stay in git history, so the repo only grows. Switch to `git push --force` on an
 # orphan branch (or rclone to Object Storage) when the repo nears GitHub's size soft limit.
 rm -rf "$WORK"

@@ -9,7 +9,7 @@ load_env
 : "${AGE_IDENTITY_FILE:?AGE_IDENTITY_FILE requis (clé privée age, gardée hors machine)}"
 
 REPO=/backups/repo
-git -C "$REPO" pull -q
+git -C "$REPO" pull -q origin main  # backup.sh pushes HEAD:main; the local branch may have no upstream
 LATEST=$(ls -1t "$REPO"/daily/*.age | head -1)
 TMP=$(mktemp -d)
 trap 'docker rm -f ameera-restore >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
