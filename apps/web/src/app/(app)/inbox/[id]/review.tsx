@@ -4,6 +4,7 @@ import { Check, GitMerge, Sparkles, Undo2, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
+import { CategoryChips } from "@/components/category-chips";
 import { EmptyState } from "@/components/motion";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,7 @@ export type EntityRow = {
   suggestion: { id?: string; name?: string; score?: number } | null;
   target_id: string | null; // set when merged: end of the chain
   target_name: string | null;
+  categories: { id: string; name: string; slug: string; status: string }[];
 };
 export type ClaimRow = {
   id: string;
@@ -159,6 +161,8 @@ export function Review({ source, entities, claims, nextId, remaining }: { source
                         {e.status !== "proposed" && !merged && <Chip>{e.status === "accepted" ? "déjà acceptée" : "rejetée"}</Chip>}
                         {off && <Chip className="bg-amber-100 text-amber-950">sera rejetée</Chip>}
                       </div>
+
+                      {e.categories.length > 0 && <CategoryChips entityId={e.id} items={e.categories} />}
 
                       {merged && (
                         <p className="flex flex-wrap items-center gap-2 text-sm">

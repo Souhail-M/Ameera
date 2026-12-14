@@ -15,7 +15,7 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
   const { id } = await params;
   if (!UUID.test(id)) notFound();
 
-  const [src, ents, claims, next] = await Promise.all([
+  const [src, ents, claims, next, cats] = await Promise.all([
     db.query<{
       id: string; title: string; url: string | null; kind: string; status: string; sensitivity: string;
       summary: string | null; error: string | null; enrich: string | null; dup: Dup;
@@ -52,10 +52,30 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
               (SELECT count(*)::int FROM sources WHERE status = 'needs_review' AND id <> $1) AS remaining`,
       [id],
     ),
+    // Category proposals for the entities this source is about (accepted/proposed first, rejected last for undo).
+    db.query<{ entity_id: string; id: string; name: string; slug: string; status: string }>(
+      `WITH ents AS (
+         SELECT entity_id FROM source_entities WHERE source_id = $1
+         UNION SELECT entity_id FROM claims WHERE source_id = $1
+       )
+       SELECT ce.entity_id, c.id, c.name, c.slug, ce.status
+         FROM ents
+         JOIN category_entities ce ON ce.entity_id = ents.entity_id
+         JOIN categories c ON c.id = ce.category_id
+        ORDER BY ce.entity_id, CASE ce.status WHEN 'proposed' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, c.name`,
+      [id],
+    ),
   ]);
   const s = src.rows[0];
   if (!s) notFound();
   const dup = s.dup && typeof s.dup === "object" && s.dup.id ? s.dup : null;
+  const catsByEntity = new Map<string, EntityRow["categories"]>();
+  for (const row of cats.rows) {
+    const list = catsByEntity.get(row.entity_id) ?? [];
+    list.push({ id: row.id, name: row.name, slug: row.slug, status: row.status });
+    catsByEntity.set(row.entity_id, list);
+  }
+  const entities: EntityRow[] = ents.rows.map((e) => ({ ...e, categories: catsByEntity.get(e.id) ?? [] }));
 
   return (
     <div className="space-y-6">
@@ -96,7 +116,7 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
 
       <Review
         source={{ id: s.id, status: s.status, sensitivity: s.sensitivity, summary: s.summary, enrich: s.enrich }}
-        entities={ents.rows}
+        entities={entities}
         claims={claims.rows}
         nextId={next.rows[0].id}
         remaining={next.rows[0].remaining}

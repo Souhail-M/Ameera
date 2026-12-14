@@ -1,37 +1,96 @@
+import type { ParsedCriteria } from "@/lib/criteria";
 import { db } from "@/lib/db";
-import { Stagger, StaggerItem } from "@/components/motion";
+import { CriteriaEditor, type CriteriaCategory, type CriteriaRevision } from "./criteria-editor";
 
 export const dynamic = "force-dynamic";
 
-// Lot 1: read-only view of the seeded criteria (Q31). Editor, validation and revisions land in S5 (Q20/Q24).
+type LatestRow = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  criteria_sensitivity: string;
+  revision_id: string;
+  body_md: string;
+  parsed: ParsedCriteria | null;
+  revision_created_at: Date | string;
+};
+
+type RevisionRow = {
+  id: string;
+  category_id: string;
+  body_md: string;
+  created_at: Date | string;
+};
+
+const iso = (value: Date | string) => new Date(value).toISOString();
+
 export default async function SettingsPage() {
-  const { rows } = await db.query<{ slug: string; name: string; criteria_sensitivity: string; body_md: string }>(
-    `SELECT c.slug, c.name, c.criteria_sensitivity, r.body_md
-       FROM categories c
-       JOIN LATERAL (SELECT body_md FROM criteria_revisions WHERE category_id = c.id ORDER BY created_at DESC LIMIT 1) r ON true
-      ORDER BY c.name`,
-  );
+  const [{ rows: latestRows }, { rows: revisionRows }] = await Promise.all([
+    db.query<LatestRow>(
+      `SELECT c.id, c.slug, c.name, c.description, c.criteria_sensitivity,
+              r.id AS revision_id, r.body_md, r.parsed, r.created_at AS revision_created_at
+         FROM categories c
+         JOIN LATERAL (
+           SELECT id, body_md, parsed, created_at
+             FROM criteria_revisions
+            WHERE category_id = c.id
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+         ) r ON true
+        ORDER BY c.name`,
+    ),
+    db.query<RevisionRow>(
+      `SELECT id, category_id, body_md, created_at
+         FROM criteria_revisions
+        ORDER BY category_id, created_at DESC, id DESC`,
+    ),
+  ]);
+
+  const revisionsByCategory = new Map<string, { id: string; body: string; createdAt: string }[]>();
+  for (const r of revisionRows) {
+    const list = revisionsByCategory.get(r.category_id) ?? [];
+    list.push({ id: r.id, body: r.body_md, createdAt: iso(r.created_at) });
+    revisionsByCategory.set(r.category_id, list);
+  }
+
+  const categories: CriteriaCategory[] = latestRows.map((r) => {
+    const rawRevisions = revisionsByCategory.get(r.id) ?? [
+      { id: r.revision_id, body: r.body_md, createdAt: iso(r.revision_created_at) },
+    ];
+    const total = rawRevisions.length;
+    const revisions: CriteriaRevision[] = rawRevisions.map((rev, index) => ({
+      ...rev,
+      number: total - index,
+    }));
+    const latest: CriteriaRevision = revisions[0] ?? {
+      id: r.revision_id,
+      body: r.body_md,
+      createdAt: iso(r.revision_created_at),
+      number: 1,
+    };
+    return {
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      description: r.description,
+      sensitivity: r.criteria_sensitivity,
+      parsed: r.parsed,
+      latest,
+      revisions,
+    };
+  });
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Réglages · Critères</h1>
         <p className="mt-1 max-w-2xl text-pretty text-muted-foreground">
-          Un document par catégorie : le YAML calcule le score, la prose guide le modèle. Édition en S5.
+          Un document par catégorie : le YAML calcule le score, la prose guide le modèle. Chaque
+          enregistrement crée une révision immuable et marque les évaluations existantes comme à revoir.
         </p>
       </div>
-      <Stagger className="space-y-4">
-        {rows.map((r) => (
-          <StaggerItem key={r.slug} className="rounded-3xl bg-card p-5">
-            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-lg font-semibold tracking-tight">{r.name}</h2>
-              <span className="text-sm text-muted-foreground">
-                {r.criteria_sensitivity === "public" ? "public · peut être envoyé à Gemini" : r.criteria_sensitivity}
-              </span>
-            </div>
-            <pre className="max-h-[28rem] overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-background p-4 font-mono text-[13px] leading-relaxed text-foreground/90">{r.body_md}</pre>
-          </StaggerItem>
-        ))}
-      </Stagger>
+      <CriteriaEditor categories={categories} />
     </div>
   );
 }

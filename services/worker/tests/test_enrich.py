@@ -305,15 +305,25 @@ def test_local_http_error_propagates(monkeypatch):
 # ------------------------------------------------- enrich() orchestration
 
 class FakeConn:
-    def __init__(self):
+    def __init__(self, categories=None, entity_id="ent-1", theme_id="theme-1"):
         self.calls: list[tuple[str, tuple]] = []
+        self.categories = categories or []
+        self.entity_id = entity_id
+        self.theme_id = theme_id
+        self._last_sql = ""
 
     def execute(self, sql, params=()):
-        self.calls.append((" ".join(sql.split()), params))
+        self._last_sql = " ".join(sql.split())
+        self.calls.append((self._last_sql, params))
         return self
 
     def fetchone(self):
-        return {"id": "ent-1", "created": False}  # created=False: no merge-suggestion query
+        if self._last_sql.startswith("INSERT INTO themes"):
+            return {"id": self.theme_id}
+        return {"id": self.entity_id, "created": False}  # created=False: no merge-suggestion query
+
+    def fetchall(self):
+        return list(self.categories)
 
 
 SRC = {"id": "s1", "sensitivity": "public", "title": "T", "content_text": DOC + " " + "x" * 60}
@@ -355,3 +365,137 @@ def test_enrich_gemini_keeps_high_confidence(monkeypatch):
     conn = FakeConn()
     enrich.enrich(conn, SRC)
     assert [p[-1] for sql, p in conn.calls if sql.startswith("INSERT INTO claims")] == ["high"]
+
+
+# ------------------------------------------------- categories + themes (S5)
+
+def test_validate_entity_without_valid_categories_has_legacy_exact_keys():
+    out = validate(raw(), DOC)
+    assert out["entities"] == [("qwen3-4b", {"name": "Qwen3 4B", "kind": "model", "description": None})]
+    assert out["themes"] == []
+    out2 = validate(raw(entities=[{**ENT, "categories": ["bogus"]}]), DOC, {"ocr"})
+    assert out2["entities"] == [("qwen3-4b", {"name": "Qwen3 4B", "kind": "model", "description": None})]
+    out3 = validate(raw(entities=[{**ENT, "categories": ["ocr"]}]), DOC)  # no allowed categories -> dropped
+    assert out3["entities"] == [("qwen3-4b", {"name": "Qwen3 4B", "kind": "model", "description": None})]
+    out4 = validate(raw(entities=[{**ENT, "categories": ["ocr"]}]), DOC, [])
+    assert "categories" not in out4["entities"][0][1]
+
+
+def test_validate_categories_filtered_lowercase_deduped_capped():
+    ents = [{**ENT, "categories": ["OCR", "llm-local", "ocr", "bogus", "embeddings", 5, None, "llm-local"]}]
+    out = validate(raw(entities=ents), DOC, {"ocr", "llm-local"})
+    assert out["entities"][0][1] == {"name": "Qwen3 4B", "kind": "model", "description": None,
+                                     "categories": ["ocr", "llm-local"]}
+    # non-list categories tolerated and dropped
+    out2 = validate(raw(entities=[{**ENT, "categories": "ocr"}]), DOC, {"ocr"})
+    assert "categories" not in out2["entities"][0][1]
+    # allowed iterable may be a generator
+    out3 = validate(raw(entities=[{**ENT, "categories": ["embeddings", "ocr", "embeddings"]}]), DOC,
+                    (s for s in ["embeddings", "ocr"]))
+    assert out3["entities"][0][1]["categories"] == ["embeddings", "ocr"]
+
+
+def test_validate_themes_filter_entities_and_dedupe():
+    data = {
+        "summary": "ok",
+        "entities": [ENT, {"name": "GPT-4", "kind": "model"}],
+        "claims": [],
+        "themes": [
+            {"name": "Modèles locaux", "summary": "Sujet.", "entities": ["Qwen3 4B", "Inconnu", "qwen 3 4b", "GPT-4", "!!!", 5]},
+            "bad",
+            {"name": "", "summary": "x"},
+            {"name": "Sans résumé", "summary": "  "},
+            {"name": "Modèles locaux", "summary": "Doublon."},
+            {"name": "Sans entités", "summary": "Autre."},
+        ],
+    }
+    out = validate(data, DOC)
+    assert out["themes"] == [
+        {"slug": "modeles-locaux", "name": "Modèles locaux", "summary": "Sujet.", "entities": ["qwen3-4b", "gpt-4"]},
+        {"slug": "sans-entites", "name": "Sans entités", "summary": "Autre.", "entities": []},
+    ]
+
+
+def test_validate_themes_caps_lengths_and_tolerates_non_list():
+    ents = [{"name": f"E{i}", "kind": "tool"} for i in range(10)]
+    themes = [{"name": "N" * 200, "summary": "S" * 900, "entities": [f"E{i}" for i in range(10)]}] + [
+        {"name": f"T{i}", "summary": "ok"} for i in range(6)]
+    out = validate({"summary": "ok", "entities": ents, "claims": [], "themes": themes}, DOC)
+    assert len(out["themes"]) == 4
+    first = out["themes"][0]
+    assert len(first["name"]) == 80 and len(first["slug"]) <= 80 and len(first["summary"]) == 400
+    assert first["entities"] == [f"e{i}" for i in range(8)]
+    assert [t["slug"] for t in out["themes"][1:]] == ["t0", "t1", "t2"]
+    assert validate({"summary": "ok", "entities": [], "claims": [], "themes": "nope"}, DOC)["themes"] == []
+    assert validate({"summary": "ok", "entities": [], "claims": [], "themes": None}, DOC)["themes"] == []
+
+
+CATS = [{"id": "cat-ocr", "slug": "ocr", "name": "OCR", "description": None, "parsed": None,
+         "body_md": "---\nhard_constraints:\n  - { attribute: license }\ndimensions:\n  ops: { attributes: [ { name: ram_gb } ] }\n---\ncorps"}]
+
+
+def _fake_llm(out, captured=None, provider="ollama", model="qwen3:4b"):
+    def fake_generate(provider_, system, prompt, schema):
+        if captured is not None:
+            captured.update(system=system, prompt=prompt, schema=schema)
+        return out, provider, model, {"tokens_in": 1, "tokens_out": 1}
+    return fake_generate
+
+
+def test_enrich_persists_category_entities_and_themes(monkeypatch):
+    monkeypatch.setattr(llm, "GEMINI_KEY", "")
+    captured = {}
+    out = {
+        "summary": "Fiche.",
+        "entities": [{**ENT, "categories": ["OCR", "bogus", "llm-local"]}],
+        "claims": [],
+        "themes": [
+            {"name": "OCR local", "summary": "Sujet récurrent.", "entities": ["Qwen3 4B", "Inconnu"]},
+            {"name": "Sans entités", "summary": "Autre sujet."},
+        ],
+    }
+    monkeypatch.setattr(llm, "generate_json", _fake_llm(out, captured))
+    conn = FakeConn(categories=CATS, entity_id="ent-1", theme_id="th-1")
+    enrich.enrich(conn, SRC)
+
+    assert "- ocr: OCR — license, ram_gb" in captured["system"]
+    assert "themes" in captured["schema"]["properties"] and "themes" in captured["schema"]["required"]
+    ent_schema = captured["schema"]["properties"]["entities"]["items"]
+    assert "categories" in ent_schema["properties"]
+    assert sum("FROM categories c" in sql for sql, _ in conn.calls) == 1
+
+    cat_calls = [(sql, p) for sql, p in conn.calls if sql.startswith("INSERT INTO category_entities")]
+    assert len(cat_calls) == 1
+    sql, params = cat_calls[0]
+    assert params == ("cat-ocr", "ent-1") and "'proposed'" in sql and "ON CONFLICT DO NOTHING" in sql
+
+    theme_calls = [(sql, p) for sql, p in conn.calls if sql.startswith("INSERT INTO themes ")]
+    assert [p for _, p in theme_calls] == [("OCR local", "ocr-local", "Sujet récurrent."),
+                                           ("Sans entités", "sans-entites", "Autre sujet.")]
+    assert "ON CONFLICT (slug) DO UPDATE" in theme_calls[0][0] and "btrim(themes.summary)" in theme_calls[0][0]
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_sources")] == [("th-1", "s1"), ("th-1", "s1")]
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_entities")] == [("th-1", "ent-1")]
+
+
+def test_enrich_theme_and_category_use_effective_entity_id(monkeypatch):
+    monkeypatch.setattr(llm, "GEMINI_KEY", "")
+    out = {"summary": "Fiche.", "entities": [{**ENT, "categories": ["ocr"]}], "claims": [],
+           "themes": [{"name": "Thème", "summary": "Résumé.", "entities": ["Qwen3 4B"]}]}
+    monkeypatch.setattr(llm, "generate_json", _fake_llm(out))
+    conn = FakeConn(categories=CATS, entity_id="merged-target", theme_id="th-1")
+    enrich.enrich(conn, SRC)
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO category_entities")] == [("cat-ocr", "merged-target")]
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_entities")] == [("th-1", "merged-target")]
+
+
+def test_enrich_without_categories_drops_proposals_and_prompt_says_none(monkeypatch):
+    monkeypatch.setattr(llm, "GEMINI_KEY", "")
+    captured = {}
+    out = {"summary": "Fiche.", "entities": [{**ENT, "categories": ["ocr"]}], "claims": [],
+           "themes": [{"name": "Thème", "summary": "Résumé.", "entities": ["Qwen3 4B"]}]}
+    monkeypatch.setattr(llm, "generate_json", _fake_llm(out, captured))
+    conn = FakeConn(categories=[])
+    enrich.enrich(conn, SRC)
+    assert "aucune" in captured["system"]
+    assert not [sql for sql, _ in conn.calls if sql.startswith("INSERT INTO category_entities")]
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_entities")] == [("theme-1", "ent-1")]

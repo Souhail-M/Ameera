@@ -1,12 +1,248 @@
-import { Library } from "lucide-react";
-import { EmptyState } from "@/components/motion";
+import { ArrowRight, BookOpen, Boxes, FileText, Layers } from "lucide-react";
+import Link from "next/link";
+import { EmptyState, Stagger, StaggerItem } from "@/components/motion";
+import { db } from "@/lib/db";
+import { cn } from "@/lib/utils";
 
-export default function LibraryPage() {
+export const dynamic = "force-dynamic";
+
+type ThemeCard = {
+  id: string;
+  name: string;
+  slug: string;
+  summary: string | null;
+  source_count: number;
+  entity_count: number;
+};
+
+type EntityCategory = { id: string; name: string; slug: string; status: string };
+
+type EntityCard = {
+  id: string;
+  name: string;
+  slug: string;
+  kind: string;
+  status: string;
+  description: string | null;
+  claim_count: number;
+  categories: EntityCategory[];
+};
+
+const ENTITY_STATUS: Record<string, { label: string; cls: string }> = {
+  proposed: { label: "proposée", cls: "bg-amber-100 text-amber-950" },
+  accepted: { label: "acceptée", cls: "bg-brand-soft text-accent-foreground" },
+  merged: { label: "fusionnée", cls: "bg-secondary text-muted-foreground" },
+  rejected: { label: "rejetée", cls: "bg-secondary text-muted-foreground" },
+};
+
+export default async function LibraryPage() {
+  const [themes, entities] = await Promise.all([
+    db.query<ThemeCard>(
+      `SELECT t.id, t.name, t.slug, t.summary,
+              (SELECT count(*)::int FROM theme_sources ts WHERE ts.theme_id = t.id) AS source_count,
+              (SELECT count(*)::int FROM theme_entities te JOIN entities e ON e.id = te.entity_id
+                WHERE te.theme_id = t.id AND e.status <> 'rejected') AS entity_count
+         FROM themes t
+        ORDER BY t.name`,
+    ),
+    db.query<EntityCard>(
+      `WITH RECURSIVE members AS (
+         SELECT id AS root_id, id AS member_id, 0 AS depth, ARRAY[id] AS path
+           FROM entities
+          WHERE status IN ('proposed', 'accepted')
+         UNION ALL
+         SELECT m.root_id, e.id, m.depth + 1, m.path || e.id
+           FROM members m
+           JOIN entities e ON e.merged_into_id = m.member_id
+          WHERE m.depth < 20 AND NOT (e.id = ANY(m.path))
+       ), claim_counts AS (
+         SELECT m.root_id, count(c.id)::int AS claim_count
+           FROM members m
+           LEFT JOIN claims c ON c.entity_id = m.member_id AND c.status <> 'rejected'
+          GROUP BY m.root_id
+       )
+       SELECT e.id, e.canonical_name AS name, e.slug, e.kind, e.status, e.description,
+              coalesce(cc.claim_count, 0) AS claim_count,
+              COALESCE((
+                SELECT json_agg(json_build_object('id', c.id, 'name', c.name, 'slug', c.slug, 'status', ce.status)
+                                ORDER BY CASE ce.status WHEN 'accepted' THEN 0 ELSE 1 END, c.name)
+                  FROM category_entities ce
+                  JOIN categories c ON c.id = ce.category_id
+                 WHERE ce.entity_id = e.id AND ce.status <> 'rejected'
+              ), '[]'::json) AS categories
+         FROM entities e
+         LEFT JOIN claim_counts cc ON cc.root_id = e.id
+        WHERE e.status IN ('proposed', 'accepted')
+        ORDER BY CASE e.status WHEN 'accepted' THEN 0 ELSE 1 END, e.canonical_name`,
+    ),
+  ]);
+
+  const themeRows = themes.rows;
+  const entityRows = entities.rows;
+  const totalClaims = entityRows.reduce((sum, e) => sum + e.claim_count, 0);
+
   return (
-    <EmptyState
-      icon={<Library className="size-6" />}
-      title="Library arrive en S5"
-      hint="Fiches entités avec leurs claims datées, thèmes et comparaisons. Elles se rempliront à partir des sources acceptées."
-    />
+    <div className="space-y-8">
+      <header className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="text-2xl font-semibold tracking-tight">Library</h1>
+          <p className="mt-1 max-w-2xl text-pretty text-muted-foreground">
+            Fiches entités et thèmes construits à partir de tes sources acceptées. Valide les catégories proposées par le modèle.
+          </p>
+        </div>
+        <dl className="grid w-full shrink-0 grid-cols-3 gap-2 sm:w-auto sm:min-w-80">
+          <div className="rounded-2xl bg-card px-4 py-3">
+            <dt className="text-xs text-muted-foreground">Thèmes</dt>
+            <dd className="tabular mt-0.5 text-xl font-semibold">{themeRows.length}</dd>
+          </div>
+          <div className="rounded-2xl bg-card px-4 py-3">
+            <dt className="text-xs text-muted-foreground">Entités</dt>
+            <dd className="tabular mt-0.5 text-xl font-semibold">{entityRows.length}</dd>
+          </div>
+          <div className="rounded-2xl bg-card px-4 py-3">
+            <dt className="text-xs text-muted-foreground">Affirmations</dt>
+            <dd className="tabular mt-0.5 text-xl font-semibold">{totalClaims}</dd>
+          </div>
+        </dl>
+      </header>
+
+      <nav aria-label="Sections de la Library" className="flex flex-wrap gap-2 text-sm">
+        <a
+          href="#themes"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <Layers className="size-3.5" aria-hidden /> Thèmes <span className="tabular text-xs">{themeRows.length}</span>
+        </a>
+        <a
+          href="#entites"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <Boxes className="size-3.5" aria-hidden /> Entités <span className="tabular text-xs">{entityRows.length}</span>
+        </a>
+      </nav>
+
+      <section id="themes" aria-labelledby="themes-title" className="scroll-mt-20 space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="themes-title" className="text-lg font-semibold tracking-tight">Thèmes</h2>
+          <span className="tabular text-sm text-muted-foreground">
+            {themeRows.length} thème{themeRows.length > 1 ? "s" : ""}
+          </span>
+        </div>
+        {themeRows.length === 0 ? (
+          <EmptyState
+            icon={<Layers className="size-6" />}
+            title="Aucun thème pour l'instant"
+            hint="Les thèmes se remplissent à partir des sources acceptées : sujets récurrents, résumé et entités liées."
+          />
+        ) : (
+          <Stagger className="grid gap-3 sm:grid-cols-2">
+            {themeRows.map((t) => (
+              <StaggerItem key={t.id}>
+                <Link
+                  href={`/library/themes/${t.id}`}
+                  className="group flex h-full flex-col gap-2 rounded-3xl bg-card p-5 transition-colors hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="min-w-0 text-base font-semibold tracking-tight text-pretty">{t.name}</h3>
+                    <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                  </div>
+                  {t.summary ? (
+                    <p className="line-clamp-3 text-sm text-muted-foreground">{t.summary}</p>
+                  ) : (
+                    <p className="text-sm text-muted-foreground italic">Pas de résumé.</p>
+                  )}
+                  <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 text-xs text-muted-foreground">
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <FileText className="size-3.5" aria-hidden /> {t.source_count} source{t.source_count > 1 ? "s" : ""}
+                    </span>
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <Boxes className="size-3.5" aria-hidden /> {t.entity_count} entité{t.entity_count > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                </Link>
+              </StaggerItem>
+            ))}
+          </Stagger>
+        )}
+      </section>
+
+      <section id="entites" aria-labelledby="entities-title" className="scroll-mt-20 space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="entities-title" className="text-lg font-semibold tracking-tight">Entités</h2>
+          <span className="tabular text-sm text-muted-foreground">
+            {entityRows.length} entité{entityRows.length > 1 ? "s" : ""}
+          </span>
+        </div>
+        {entityRows.length === 0 ? (
+          <EmptyState
+            icon={<Boxes className="size-6" />}
+            title="Aucune entité pour l'instant"
+            hint="Les entités et leurs affirmations apparaissent après l'analyse et l'acceptation des sources."
+          />
+        ) : (
+          <Stagger className="grid gap-3 sm:grid-cols-2">
+            {entityRows.map((e) => {
+              const st = ENTITY_STATUS[e.status];
+              const cats = Array.isArray(e.categories) ? e.categories : [];
+              return (
+                <StaggerItem key={e.id}>
+                  <Link
+                    href={`/library/entities/${e.id}`}
+                    className="group flex h-full flex-col gap-2 rounded-3xl bg-card p-5 transition-colors hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <h3 className="truncate text-base font-semibold tracking-tight">{e.name}</h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex h-5 items-center rounded-full bg-secondary px-2 text-[11px] text-secondary-foreground">
+                            {e.kind}
+                          </span>
+                          {st && (
+                            <span className={cn("inline-flex h-5 items-center rounded-full px-2 text-[11px]", st.cls)}>
+                              {st.label}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                    </div>
+                    {e.description ? (
+                      <p className="line-clamp-2 text-sm text-muted-foreground">{e.description}</p>
+                    ) : (
+                      <p className="line-clamp-2 text-sm text-muted-foreground italic">Pas de description.</p>
+                    )}
+                    {cats.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {cats.map((c) => (
+                          <span
+                            key={c.id}
+                            className={cn(
+                              "inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs",
+                              c.status === "accepted"
+                                ? "bg-brand-soft text-accent-foreground"
+                                : "bg-secondary text-secondary-foreground",
+                            )}
+                          >
+                            {c.status === "proposed" && <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />}
+                            {c.name}
+                            <span className="sr-only">{c.status === "accepted" ? " (acceptée)" : " (proposée)"}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="mt-auto flex items-center gap-1.5 pt-2 text-xs text-muted-foreground">
+                      <BookOpen className="size-3.5" aria-hidden />
+                      <span className="tabular">
+                        {e.claim_count} affirmation{e.claim_count > 1 ? "s" : ""}
+                      </span>
+                    </div>
+                  </Link>
+                </StaggerItem>
+              );
+            })}
+          </Stagger>
+        )}
+      </section>
+    </div>
   );
 }
