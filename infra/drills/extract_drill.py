@@ -1,7 +1,7 @@
 """S3 drill: both extraction routes return schema-valid JSON whose claims survive verbatim-quote validation.
 
 Run in the worker container:  docker exec $(docker ps -q --filter label=ameera.service=worker) python drills/extract_drill.py [gemini|local]
-(local = Qwen on CPU, about 1-3 min for this tiny document.)
+(local = LFM3-1.7B on CPU, about 1 min for this tiny document.)
 """
 import sys
 import time
@@ -18,7 +18,7 @@ for provider in sys.argv[1:] or ["gemini", "local"]:
     if provider == "gemini" and not llm.GEMINI_KEY:
         print("gemini: ignoré (GEMINI_API_KEY vide)")
         continue
-    system = enrich.SYSTEM.format(n_ent=5, n_cl=6)
+    system = enrich.SYSTEM.format(n_ent=5, n_cl=6, categories="Catégories disponibles : aucune.")
     t0 = time.time()
     raw, prov, model, usage = llm.generate_json("gemini" if provider == "gemini" else "local", system,
                                                 f"Titre : Qwen3\n\n<document>\n{DOC}\n</document>", enrich.SCHEMA)
