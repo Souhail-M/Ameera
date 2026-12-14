@@ -20,7 +20,7 @@ Chaque contenu porte une **sensibilité** (`public`, `private`, `secret`) qui d�
 
 | Sensibilité | LLM | Pourquoi |
 |---|---|---|
-| `public` | Gemini (`gemini-3.8-flash`, repli `3.5-flash-lite`) | Gratuit et rapide ; le free tier sert à entraîner Google, donc public seulement |
+| `public` | Gemini (`gemini-3.5-flash-lite`, repli `3.8-flash`) | Gratuit et rapide ; le free tier sert à entraîner Google, donc public seulement |
 | `private` (défaut) | `qwen3:4b` local via Ollama | Ne quitte jamais la machine |
 | `secret` | aucun | Indexé localement, jamais envoyé à un LLM |
 

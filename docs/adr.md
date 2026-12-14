@@ -7,7 +7,7 @@ Une ligne de décision + la raison. Détail et historique : plan `cerith-v2.md` 
 | 001 | Postgres 17 + pgvector, store unique | Un seul système à sauvegarder et opérer sur 12 Go |
 | 002 | Une base, `scope` en colonne | Pas cinq mémoires à synchroniser |
 | 003 | Tables noyau ; claims bitemporelles jamais supprimées ; `Entity` absorbe Resource/Concept | Historique et réversibilité |
-| 004 | Gemini (`gemini-3.8-flash`, fallback `3.5-flash-lite`) pour le public, `qwen3:4b` local pour le privé | Gratuit ; le free tier Gemini sert à entraîner Google, donc public seulement |
+| 004 | Gemini (`gemini-3.5-flash-lite`, fallback `3.8-flash`) pour le public, `qwen3:4b` local pour le privé | Gratuit ; le free tier Gemini sert à entraîner Google, donc public seulement |
 | 005 | PP-OCRv6 (index Paddle ARM), fallback `rapidocr` ; PP-StructureV3 en v1.1 | Pas de wheel Paddle aarch64 sur PyPI ; RAM |
 | 006 | `google/embeddinggemma-2`, 768 dims, fp32, texte seul en v1 | fp16 = NaN ; espace partagé : la vision s'ajoute sans réindexer |
 | 007 | Pas de MinIO : disque local content-addressed + backup externe | Simplicité |
