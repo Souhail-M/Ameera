@@ -73,8 +73,10 @@ host() {
     mkdir -p /root/.ssh
     ssh-keygen -q -t ed25519 -N '' -C ameera-backup -f /root/.ssh/ameera_backup
     printf 'Host github.com\n  IdentityFile /root/.ssh/ameera_backup\n  IdentitiesOnly yes\n' >> /root/.ssh/config
-    ssh-keyscan -q github.com >> /root/.ssh/known_hosts 2>/dev/null
   fi
+  # Default keyscan exits 1 on some key types; under set -e that silently aborted the cron step.
+  grep -q '^github.com ' /root/.ssh/known_hosts 2>/dev/null \
+    || ssh-keyscan -T 10 -t ed25519,rsa,ecdsa github.com >> /root/.ssh/known_hosts 2>/dev/null || true
   warn "Ajoute cette clé en Deploy key AVEC écriture sur le repo de backup privé :"
   cat /root/.ssh/ameera_backup.pub
   echo "30 3 * * * root bash $REPO_DIR/infra/backup/backup.sh >> /var/log/ameera-backup.log 2>&1" > /etc/cron.d/ameera-backup
