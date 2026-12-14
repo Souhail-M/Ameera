@@ -24,7 +24,17 @@ host() {
 
   say "2/9 Paquets système"
   apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl jq age netfilter-persistent iptables-persistent
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates curl jq netfilter-persistent iptables-persistent
+  # age from upstream: Ubuntu's 1.1.1 can't encrypt to post-quantum recipients (age1pq1…, age >= 1.3).
+  AGE_VERSION=v1.4.0
+  if [ "$(age --version 2>/dev/null)" != "$AGE_VERSION" ]; then
+    apt-get remove -y -qq age >/dev/null 2>&1 || true  # cron's PATH is /usr/bin:/bin — no stale copy there
+    arch=$(dpkg --print-architecture)  # arm64 | amd64
+    curl -fsSL "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-linux-$arch.tar.gz" \
+      | tar -xz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+    hash -r
+  fi
+  age --version
 
   say "3/9 Pare-feu Ubuntu d'Oracle (bloque 80/443 par défaut, même si la Security List est ouverte)"
   for port in 80 443; do
