@@ -104,6 +104,9 @@ def enrich(conn, source: dict) -> None:
     prompt = f"Titre : {source['title'] or '(sans titre)'}\n\n<document>\n{text}\n</document>"
     raw, prov, model, usage = llm.generate_json(provider, system, prompt, SCHEMA)
     data = validate(raw, text)
+    if prov == "ollama":  # a 4B model is overconfident (everything came back "high" in the S3 test): cap it
+        for c in data["claims"]:
+            c["confidence"] = "medium" if c["confidence"] == "high" else c["confidence"]
 
     ids: dict[str, str] = {}
     for slug, e in data["entities"]:

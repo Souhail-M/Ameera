@@ -4,16 +4,16 @@ Base de connaissance personnelle, auto-hébergée, mono-utilisateur.
 
 Tu captures des liens, PDF, images, notes et repos GitHub. AMEERA les lit (OCR si besoin), en extrait des **claims sourcés**, les compare selon **tes critères**, et te laisse les interroger dans un **chat qui cite ses sources**. Rien de privé ne part chez un fournisseur d'IA.
 
-> Statut : **Lot 1 (S1)** livré — auth, capture, file de jobs, OCR, santé, backups. Extraction, embeddings et chat arrivent en S3. Décisions : [`docs/adr.md`](docs/adr.md).
+> Statut : **S1–S3** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims), embeddings, santé, backups. Recherche hybride, revue et chat arrivent ensuite. Décisions : [`docs/adr.md`](docs/adr.md).
 
 ## Comment ça marche
 
 ```
 capture (URL · PDF · image · note)
    → worker : fetch anti-SSRF → snapshot → texte (PDF / OCR)
-   → extraction : résumé, entités, claims          [S3]
-   → embeddings + recherche hybride (FTS + vecteurs) [S3]
-   → chat cité · fiches · évaluations par critères    [S3+]
+   → job embed  : chunks ~400 tokens → vecteurs 768 d (local, texte seul)
+   → job enrich : résumé + entités + claims (LLM routé par sensibilité, JSON re-validé)
+   → revue → recherche hybride (FTS + vecteurs) → chat cité · fiches · évaluations   [suite]
 ```
 
 Chaque contenu porte une **sensibilité** (`public`, `private`, `secret`) qui décide quel modèle le voit :
@@ -24,14 +24,16 @@ Chaque contenu porte une **sensibilité** (`public`, `private`, `secret`) qui d�
 | `private` (défaut) | `qwen3:4b` local via Ollama | Ne quitte jamais la machine |
 | `secret` | aucun | Indexé localement, jamais envoyé à un LLM |
 
+Un claim n'est gardé que si son entité a été extraite **et** si sa citation figure mot pour mot dans le texte envoyé au modèle. Les claims du modèle local sont plafonnés à `medium` (un 4B se croit toujours sûr de lui). Entités `proposed` et claims restent à valider en revue.
+
 Le chat suit la sensibilité **max** des passages récupérés : un seul passage privé → Qwen local.
 
 ## Modèles locaux
 
 | Rôle | Modèle | RAM | Note |
 |---|---|---|---|
-| Chat + extraction privés | `qwen3:4b` (Ollama) | ~3–4 Go | Lent sur CPU ARM (quelques tokens/s) |
-| Embeddings (recherche, RAG, doublons) | `google/embeddinggemma-2`, 768 dims, **fp32** | ~1,1 Go | Jamais fp16 (NaN) |
+| Chat + extraction privés | `qwen3:4b` (Ollama) | ~3,5 Go | **Mesuré : ~2 tok/s en génération, ~12 tok/s en prefill** sur 2 cœurs ARM. Une note courte = ~3,5 min ; l'entrée est tronquée à 6000 caractères (`LOCAL_MAX_CHARS`). Un job lourd à la fois, les captures passent avant |
+| Embeddings (recherche, RAG, doublons) | `google/embeddinggemma-2`, 768 dims, **fp32**, **texte seul** | ~2,6 Go de pic | `config_kwargs={vision_config: None, audio_config: None}` : 4,5 → 2,6 Go. ~150 tokens/s. Jamais fp16 (NaN) |
 | OCR | PP-OCRv6, repli `rapidocr` | ~1 Go | `OCR_ENGINE=rapidocr` si Paddle échoue sur ARM |
 
 Un seul job lourd à la fois, Ollama décharge le modèle après 5 min. Budget cible : < 10,5 Go sur 12.
@@ -43,9 +45,9 @@ apps/web/            Next.js 16 (App Router) · Tailwind v4 · shadcn/ui · moti
 services/worker/     Python 3.12 — file de jobs Postgres, fetch anti-SSRF, PDF, OCR, embeddings
 packages/db/         migrations SQL (appliquées par le worker au démarrage)
 infra/oracle/        setup.sh — bootstrap de la VM (swap, dossiers, clé de backup, cron)
-infra/drills/        drills S1 : OCR, embeddings, RAM
+infra/drills/        drills : OCR, embeddings, RAM, extraction (`extract_drill.py [gemini|local]`)
 infra/backup/        backup chiffré age → repo GitHub privé, + restore drill
-docs/adr.md          ADR-001..015
+docs/adr.md          ADR-001..016
 ```
 
 Services Compose : `web`, `worker`, `postgres` (pgvector pg17), `ollama`. Chacun a un `mem_limit`.

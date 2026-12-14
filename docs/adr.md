@@ -19,3 +19,4 @@ Une ligne de décision + la raison. Détail et historique : plan `cerith-v2.md` 
 | 013 | Routing par sensibilité max des chunks ; défaut `private` ; `secret` = aucun LLM | Fail-closed ; aucune fuite par le chat |
 | 014 | Critères = un document Markdown+YAML par catégorie, révisions immuables, édité dans l'app | Le code lit le YAML, le modèle lit la prose, tu édites les deux |
 | 015 | Tout ce qui quitte la machine est chiffré `age` | GitHub est un tiers ; `secret` ne doit jamais en sortir en clair |
+| 016 | Extraction : un claim n'existe que si sa citation est mot pour mot dans le texte envoyé ; confiance locale plafonnée à `medium` ; échec d'un job `embed`/`enrich` ne fait jamais échouer la source | Un LLM (surtout 4B) invente ; la capture doit rester utilisable même sans analyse |
