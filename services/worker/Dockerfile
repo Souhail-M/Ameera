@@ -10,9 +10,10 @@ COPY services/worker/pyproject.toml ./
 RUN uv pip install --system -r pyproject.toml
 
 # CPU-only torch (same index serves amd64 + aarch64), then EmbeddingGemma 2 deps.
+# torchvision: EmbeddingGemma 2 builds its video processor even for text-only use.
 ARG WITH_ML=1
 RUN if [ "$WITH_ML" = "1" ]; then \
-      uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu && \
+      uv pip install --system torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
       uv pip install --system -r pyproject.toml --extra ml ; fi
 
 # Plan Q16: PP-OCRv6 from Paddle's own index (no aarch64 wheel on PyPI); fallback rapidocr.
