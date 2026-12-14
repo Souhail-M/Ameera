@@ -7,7 +7,9 @@ export const dynamic = "force-dynamic";
 export default async function InboxPage() {
   const { rows } = await db.query<SourceRow>(
     `SELECT id, kind, coalesce(title, url, 'Sans titre') AS title, url, status, sensitivity, error,
-            created_at, metadata->>'duplicate_of' AS duplicate_of
+            created_at, metadata->>'duplicate_of' AS duplicate_of, summary, metadata->>'enrich' AS enrich,
+            ARRAY(SELECT e.canonical_name FROM source_entities se JOIN entities e ON e.id = se.entity_id
+                   WHERE se.source_id = sources.id ORDER BY e.canonical_name LIMIT 5) AS entities
        FROM sources ORDER BY created_at DESC LIMIT 100`,
   );
   return (

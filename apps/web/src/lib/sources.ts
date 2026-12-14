@@ -103,6 +103,10 @@ export async function captureFile(buf: Buffer, filename: string, sensitivity: Se
 export async function retrySource(id: string) {
   await db.query("UPDATE sources SET status='captured', error=NULL, updated_at=now() WHERE id=$1 AND status='failed'", [id]);
   await db.query(
+    "UPDATE sources SET metadata = jsonb_set(metadata, '{enrich}', '\"pending\"') WHERE id=$1 AND metadata->>'enrich' LIKE 'error%'",
+    [id],
+  );
+  await db.query(
     "UPDATE jobs SET status='queued', attempts=0, run_after=now(), error=NULL, updated_at=now() WHERE payload->>'source_id' = $1 AND status IN ('dead','failed')",
     [id],
   );

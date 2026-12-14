@@ -1,13 +1,15 @@
 """AMEERA worker: migrations at boot, then a Postgres job loop (FOR UPDATE SKIP LOCKED + 15-min lease).
 
-Handlers: fetch (web page, PDF, image or GitHub repo by URL), file (uploaded PDF/image), note (text).
-Scanned PDFs and images go through OCR. Extraction/embeddings land in S3.
+Capture handlers: fetch (web page, PDF, image or GitHub repo by URL), file (uploaded PDF/image), note (text).
+Scanned PDFs and images go through OCR. A successful capture queues two stage jobs (S3): embed (chunks + vectors)
+and enrich (summary/entities/claims, routed by sensitivity). Stage failures never fail the source itself.
 """
 import hashlib
 import json
 import logging
 import os
 import socket
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -16,6 +18,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from embed import embed_source
+from enrich import enrich
 from extract import image_ext, ocr_image, pdf_extract
 from github import RateLimited, fetch_repo, parse_repo
 from ssrf import Blocked, safe_get
@@ -101,6 +105,15 @@ def handle_note(conn, source: dict) -> dict:
 
 
 HANDLERS = {"fetch": handle_fetch, "file": handle_file, "note": handle_note}
+STAGES = {"embed": embed_source, "enrich": enrich}  # run after a capture; write their own results
+
+
+def enqueue_stages(conn, sid) -> None:
+    for t in STAGES:
+        conn.execute(
+            "INSERT INTO jobs (type, payload, dedup_key) VALUES (%s,%s,%s) ON CONFLICT (dedup_key) DO NOTHING",
+            (t, Jsonb({"source_id": str(sid)}), f"{sid}:{t}"),
+        )
 
 
 def claim_job(conn):
@@ -111,14 +124,30 @@ def claim_job(conn):
           SELECT id FROM jobs
           WHERE (status='queued' AND run_after <= now())
              OR (status='running' AND locked_at < now() - interval '15 minutes')
-          ORDER BY run_after
+          ORDER BY (type IN ('embed','enrich')), run_after  -- captures first: a slow LLM job must not starve them
           FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING *""",
         (WORKER_ID,),
     ).fetchone()
 
 
+def run_stage(conn, job: dict) -> None:
+    sid = job["payload"]["source_id"]
+    source = conn.execute("SELECT * FROM sources WHERE id=%s", (sid,)).fetchone()
+    try:
+        if source and source["status"] != "superseded":
+            STAGES[job["type"]](conn, source)
+        conn.execute("UPDATE jobs SET status='done', locked_by=NULL, updated_at=now() WHERE id=%s", (job["id"],))
+        conn.commit()
+        log("job done", job=str(job["id"]), type=job["type"])
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        fail_job(conn, job, e, sid)
+
+
 def run_job(conn, job: dict) -> None:
+    if job["type"] in STAGES:
+        return run_stage(conn, job)
     sid = job["payload"]["source_id"]
     source = conn.execute("SELECT * FROM sources WHERE id=%s", (sid,)).fetchone()
     conn.execute("UPDATE sources SET status='processing', error=NULL, updated_at=now() WHERE id=%s", (sid,))
@@ -133,43 +162,66 @@ def run_job(conn, job: dict) -> None:
             ).fetchone()
         fields["status"] = "superseded" if dup else "needs_review"
         meta = {**source["metadata"], **fields.pop("metadata", {})}
+        text = fields.get("content_text") or source["content_text"] or ""
+        stages = not dup and len(text.strip()) >= 50
         if dup:
             meta["duplicate_of"] = str(dup["id"])
+        if stages:
+            meta["enrich"] = "pending"
         fields["metadata"] = Jsonb(meta)
         sets = ", ".join(f"{k}=%s" for k in fields)
         conn.execute(f"UPDATE sources SET {sets}, updated_at=now() WHERE id=%s", (*fields.values(), sid))
+        if stages:
+            enqueue_stages(conn, sid)
         conn.execute("UPDATE jobs SET status='done', locked_by=NULL, updated_at=now() WHERE id=%s", (job["id"],))
         conn.commit()
         log("job done", job=str(job["id"]), type=job["type"], status=fields["status"])
     except Exception as e:  # noqa: BLE001 — every failure must surface in Inbox
         conn.rollback()
-        limited = isinstance(e, RateLimited)  # not the source's fault: wait out the hourly window, keep attempts
-        status = getattr(getattr(e, "response", None), "status_code", 0)
-        client_error = 400 <= status < 500 and status not in (408, 429)  # 404/403/400 won't fix themselves
-        permanent = not limited and (isinstance(e, Blocked) or client_error or job["attempts"] >= MAX_ATTEMPTS)
-        msg = f"{type(e).__name__}: {e}"[:500]
-        conn.execute(
-            """UPDATE jobs SET status=%s, error=%s, locked_by=NULL,
-               attempts = attempts - %s::int,
-               run_after = now() + CASE WHEN %s THEN interval '30 minutes'
-                                        ELSE interval '1 minute' * power(2, attempts) END,
-               updated_at=now() WHERE id=%s""",
-            ("dead" if permanent else "queued", msg, int(limited), limited, job["id"]),
-        )
+        fail_job(conn, job, e, sid)
+
+
+def fail_job(conn, job: dict, e: Exception, sid) -> None:
+    stage = job["type"] in STAGES
+    limited = isinstance(e, RateLimited)  # not the source's fault: wait out the hourly window, keep attempts
+    status = getattr(getattr(e, "response", None), "status_code", 0)
+    client_error = 400 <= status < 500 and status not in (408, 429)  # 404/403/400 won't fix themselves
+    permanent = not limited and (isinstance(e, Blocked) or client_error or job["attempts"] >= MAX_ATTEMPTS)
+    msg = f"{type(e).__name__}: {e}"[:500]
+    conn.execute(
+        """UPDATE jobs SET status=%s, error=%s, locked_by=NULL,
+           attempts = attempts - %s::int,
+           run_after = now() + CASE WHEN %s THEN interval '30 minutes'
+                                    ELSE interval '1 minute' * power(2, attempts) END,
+           updated_at=now() WHERE id=%s""",
+        ("dead" if permanent else "queued", msg, int(limited), limited, job["id"]),
+    )
+    if not stage:
         conn.execute(
             "UPDATE sources SET status=%s, error=%s, updated_at=now() WHERE id=%s",
             ("failed" if permanent else "captured", msg, sid),
         )
-        conn.commit()
-        log("job failed", job=str(job["id"]), error=msg, permanent=permanent, trace=traceback.format_exc()[-800:])
-
-
-def heartbeat(conn) -> None:
-    conn.execute(
-        """INSERT INTO settings (key, value) VALUES ('worker_heartbeat', to_jsonb(now()))
-           ON CONFLICT (key) DO UPDATE SET value=to_jsonb(now()), updated_at=now()"""
-    )
+    elif permanent:  # the source stays usable (needs_review); the Inbox shows what is missing
+        conn.execute(
+            "UPDATE sources SET metadata = metadata || %s, updated_at=now() WHERE id=%s",
+            (Jsonb({"enrich": f"error: {job['type']} — {msg}"[:300]}), sid),
+        )
     conn.commit()
+    log("job failed", job=str(job["id"]), error=msg, permanent=permanent, trace=traceback.format_exc()[-800:])
+
+
+def heartbeat_loop() -> None:
+    """Own thread + connection: a 10-minute LLM job must not make /api/health report a dead worker."""
+    while True:
+        try:
+            with psycopg.connect(DATABASE_URL, autocommit=True) as c:
+                c.execute(
+                    """INSERT INTO settings (key, value) VALUES ('worker_heartbeat', to_jsonb(now()))
+                       ON CONFLICT (key) DO UPDATE SET value=to_jsonb(now()), updated_at=now()"""
+                )
+        except Exception:  # noqa: BLE001 — a missed beat is visible in /api/health, never fatal
+            pass
+        time.sleep(15)
 
 
 def main() -> None:
@@ -178,11 +230,8 @@ def main() -> None:
         migrate(conn)
     with psycopg.connect(DATABASE_URL, row_factory=dict_row) as conn:
         log("worker up", id=WORKER_ID)
-        last_beat = 0.0
+        threading.Thread(target=heartbeat_loop, daemon=True).start()
         while True:
-            if time.monotonic() - last_beat > 15:
-                heartbeat(conn)
-                last_beat = time.monotonic()
             job = claim_job(conn)
             conn.commit()
             if job:

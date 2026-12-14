@@ -1,0 +1,90 @@
+"""LLM routing (ADR 004/013): the source's sensitivity decides where its text may go.
+
+  public  -> Gemini (free tier trains on inputs, so public only), fallback model, then local if Gemini is unusable
+  private -> local Ollama only
+  secret  -> nowhere (route() returns None)
+"""
+import json
+import os
+import time
+
+import httpx
+
+GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODELS = [m for m in (os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"), os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")) if m]
+OLLAMA_URL = os.environ.get("OLLAMA_BASE_URL", "http://ollama:11434")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen3:4b")
+# CPU Qwen runs ~12 tok/s prefill and ~2 tok/s decode on 2 ARM cores: keep prompts short, outputs capped,
+# and the HTTP timeout under the 15-min job lease.
+LOCAL_MAX_CHARS = int(os.environ.get("LOCAL_MAX_CHARS", "6000"))
+LOCAL_NUM_PREDICT = int(os.environ.get("LOCAL_NUM_PREDICT", "900"))
+LOCAL_TIMEOUT = 840
+GEMINI_MAX_CHARS = 60000
+
+
+def route(sensitivity: str) -> str | None:
+    if sensitivity == "secret":
+        return None
+    if sensitivity == "public" and GEMINI_KEY:
+        return "gemini"
+    return "local"  # private, unknown, or public without a key: fail closed to the local model
+
+
+def max_chars(provider: str) -> int:
+    return GEMINI_MAX_CHARS if provider == "gemini" else LOCAL_MAX_CHARS
+
+
+def _gemini(model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+    r = httpx.post(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": GEMINI_KEY},
+        json={
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": schema,
+                                 "temperature": 0, "maxOutputTokens": 8192},
+        },
+        timeout=240,  # free tier is slow and spiky (100 s observed under load)
+    )
+    r.raise_for_status()
+    d = r.json()
+    parts = (d.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    u = d.get("usageMetadata", {})
+    return text, {"tokens_in": u.get("promptTokenCount"), "tokens_out": u.get("candidatesTokenCount")}
+
+
+def _ollama(system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+    r = httpx.post(
+        f"{OLLAMA_URL}/api/chat",
+        json={
+            "model": OLLAMA_MODEL, "stream": False, "think": False, "format": schema, "keep_alive": "10m",
+            "options": {"num_ctx": 4096, "temperature": 0, "num_predict": LOCAL_NUM_PREDICT},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        },
+        timeout=LOCAL_TIMEOUT,
+    )
+    r.raise_for_status()
+    d = r.json()
+    if d.get("done_reason") == "length":
+        raise ValueError("Sortie locale tronquée (num_predict atteint)")
+    return d["message"]["content"], {"tokens_in": d.get("prompt_eval_count"), "tokens_out": d.get("eval_count")}
+
+
+def generate_json(provider: str, system: str, prompt: str, schema: dict) -> tuple[dict, str, str, dict]:
+    """Returns (parsed JSON, provider, model, usage). Gemini tries the primary then the fallback model."""
+    if provider == "gemini":
+        last: Exception | None = None
+        for model in GEMINI_MODELS:
+            t0 = time.monotonic()
+            try:
+                text, usage = _gemini(model, system, prompt, schema)
+                usage["latency_ms"] = int((time.monotonic() - t0) * 1000)
+                return json.loads(text), "gemini", model, usage
+            except (httpx.HTTPError, ValueError) as e:  # 429/5xx/invalid JSON -> next model
+                last = e
+        raise RuntimeError(f"Gemini indisponible : {type(last).__name__}") from last
+    t0 = time.monotonic()
+    text, usage = _ollama(system, prompt, schema)
+    usage["latency_ms"] = int((time.monotonic() - t0) * 1000)
+    return json.loads(text), "ollama", OLLAMA_MODEL, usage
