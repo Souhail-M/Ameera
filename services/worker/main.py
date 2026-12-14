@@ -144,7 +144,9 @@ def run_job(conn, job: dict) -> None:
     except Exception as e:  # noqa: BLE001 — every failure must surface in Inbox
         conn.rollback()
         limited = isinstance(e, RateLimited)  # not the source's fault: wait out the hourly window, keep attempts
-        permanent = not limited and (isinstance(e, Blocked) or job["attempts"] >= MAX_ATTEMPTS)
+        status = getattr(getattr(e, "response", None), "status_code", 0)
+        client_error = 400 <= status < 500 and status not in (408, 429)  # 404/403/400 won't fix themselves
+        permanent = not limited and (isinstance(e, Blocked) or client_error or job["attempts"] >= MAX_ATTEMPTS)
         msg = f"{type(e).__name__}: {e}"[:500]
         conn.execute(
             """UPDATE jobs SET status=%s, error=%s, locked_by=NULL,
