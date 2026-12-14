@@ -69,17 +69,24 @@ def validate(raw: dict, text: str) -> dict:
     hay = _norm(text)
     entities: dict[str, dict] = {}
     for e in raw.get("entities") or []:
+        if not isinstance(e, dict):
+            continue
         name, kind = _str(e.get("name"), 120), e.get("kind")
         if name and kind in ENTITY_KINDS and slugify(name) and slugify(name) not in entities:
             entities[slugify(name)] = {"name": name, "kind": kind, "description": _str(e.get("description"), 400)}
     claims = []
     for c in (raw.get("claims") or [])[:30]:
+        if not isinstance(c, dict):
+            continue
         ent, attr, quote = slugify(c.get("entity") or ""), _str(c.get("attribute"), 80), _str(c.get("quote"), 300)
         if ent not in entities or not attr or not quote or _norm(quote) not in hay:
             continue  # unknown entity or quote not found verbatim -> drop
+        attr = re.sub(r"[^a-z0-9_]+", "_", attr.lower()).strip("_")
+        if not attr:
+            continue
         num = c.get("value_num")
         claims.append({
-            "entity": ent, "attribute": re.sub(r"[^a-z0-9_]+", "_", attr.lower()).strip("_"),
+            "entity": ent, "attribute": attr,
             "value_text": _str(c.get("value_text"), 300),
             "value_num": float(num) if isinstance(num, (int, float)) and not isinstance(num, bool) else None,
             "unit": _str(c.get("unit"), 30), "quote": quote,
@@ -87,6 +94,32 @@ def validate(raw: dict, text: str) -> dict:
             "confidence": c.get("confidence") if c.get("confidence") in CONFIDENCE else "low",
         })
     return {"summary": summary, "entities": list(entities.items()), "claims": claims}
+
+
+MERGE_MIN_SCORE = 0.55
+
+
+def suggest_merge(conn, eid, name: str, kind: str) -> None:
+    """Store the best look-alike of a NEW entity in metadata.merge_suggestion. Never merges: the human decides.
+    Score = trigram similarity of names, or 1.0 when the name equals a candidate's alias. Same kind gets a +0.1
+    ranking bonus (not reported) so 'GPT-4o' the model beats 'GPT-4o' the app only when both match about equally."""
+    row = conn.execute(
+        """SELECT id, canonical_name, score FROM (
+             SELECT id, canonical_name, kind,
+                    greatest(similarity(canonical_name, %(n)s),
+                             CASE WHEN EXISTS (SELECT 1 FROM unnest(aliases) a WHERE lower(a) = lower(%(n)s))
+                                  THEN 1.0 ELSE 0 END) AS score
+             FROM entities
+             WHERE id <> %(id)s AND status IN ('proposed','accepted') AND merged_into_id IS NULL) c
+           WHERE score >= %(min)s
+           ORDER BY score + (kind = %(k)s)::int * 0.1 DESC, score DESC LIMIT 1""",
+        {"n": name, "id": eid, "min": MERGE_MIN_SCORE, "k": kind},
+    ).fetchone()
+    if row:
+        conn.execute(
+            "UPDATE entities SET metadata = metadata || %s WHERE id=%s",
+            (Jsonb({"merge_suggestion": {"id": str(row["id"]), "name": row["canonical_name"], "score": round(float(row["score"]), 3)}}), eid),
+        )
 
 
 def enrich(conn, source: dict) -> None:
@@ -113,10 +146,12 @@ def enrich(conn, source: dict) -> None:
         row = conn.execute(
             """INSERT INTO entities (canonical_name, slug, kind, description) VALUES (%s,%s,%s,%s)
                ON CONFLICT (slug) DO UPDATE SET updated_at=now()
-               RETURNING coalesce(merged_into_id, id) AS id""",
+               RETURNING coalesce(merged_into_id, id) AS id, (xmax = 0) AS created""",  # xmax=0: fresh insert
             (e["name"], slug, e["kind"], e["description"]),
         ).fetchone()
         ids[slug] = row["id"]
+        if row["created"]:
+            suggest_merge(conn, row["id"], e["name"], e["kind"])
         conn.execute("INSERT INTO source_entities VALUES (%s,%s) ON CONFLICT DO NOTHING", (sid, row["id"]))
     conn.execute("UPDATE claims SET status='superseded' WHERE source_id=%s AND status='active'", (sid,))  # re-extraction
     for c in data["claims"]:

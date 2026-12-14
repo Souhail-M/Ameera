@@ -49,10 +49,11 @@ def safe_get(url: str, headers: dict | None = None) -> tuple[str, str, bytes]:
             port = parts.port or (443 if parts.scheme == "https" else 80)
             ip = resolve(parts.hostname, port)
             ip_host = f"[{ip}]" if ":" in ip else ip
+            host_hdr = (f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname) + (f":{parts.port}" if parts.port else "")  # not netloc: it carries user:pw@
             pinned = urlunsplit((parts.scheme, f"{ip_host}:{port}", parts.path or "/", parts.query, ""))
             req = client.build_request(
                 "GET", pinned,
-                headers={"User-Agent": UA, "Accept": "text/html,application/pdf,*/*;q=0.5", **(headers or {}), "Host": parts.netloc},
+                headers={"User-Agent": UA, "Accept": "text/html,application/pdf,*/*;q=0.5", **(headers or {}), "Host": host_hdr},
                 extensions={"sni_hostname": parts.hostname},
             )
             resp = client.send(req, stream=True)

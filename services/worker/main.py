@@ -18,6 +18,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from dedup import find_near_duplicate, simhash64
 from embed import embed_source
 from enrich import enrich
 from extract import image_ext, ocr_image, pdf_extract
@@ -166,6 +167,13 @@ def run_job(conn, job: dict) -> None:
         stages = not dup and len(text.strip()) >= 50
         if dup:
             meta["duplicate_of"] = str(dup["id"])
+        else:  # near-duplicate: flag only, the human decides (status stays needs_review)
+            sh = simhash64(text)
+            if sh is not None:
+                fields["simhash"] = sh
+                near = find_near_duplicate(conn, sid, sh)
+                if near:
+                    meta["near_duplicate_of"] = near
         if stages:
             meta["enrich"] = "pending"
         fields["metadata"] = Jsonb(meta)

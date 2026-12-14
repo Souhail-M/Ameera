@@ -20,8 +20,8 @@ class RateLimited(Exception):
 
 
 def parse_repo(url: str) -> tuple[str, str] | None:
-    m = _REPO.match(url.split("?")[0])
-    if not m or m.group(1).lower() in _RESERVED:
+    m = _REPO.match(re.split(r"[?#]", url, 1)[0])
+    if not m or m.group(1).lower() in _RESERVED or m.group(2) in (".", ".."):
         return None
     return m.group(1), m.group(2)
 

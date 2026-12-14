@@ -2,6 +2,7 @@
 
 import { FileText, FolderGit2, Globe, Image as ImageIcon, Inbox, NotebookPen, RotateCw, Shield } from "lucide-react";
 import { motion } from "motion/react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useTransition } from "react";
 import { EmptyState, Stagger, StaggerItem, StatusPill } from "@/components/motion";
@@ -68,12 +69,17 @@ export function SourceList({ rows }: { rows: SourceRow[] }) {
         {rows.map((r) => {
           const Icon = ICONS[r.kind] ?? Globe;
           return (
-            <StaggerItem key={r.id} className="flex items-start gap-3 rounded-2xl px-3 py-3 transition-colors hover:bg-background">
+            <StaggerItem key={r.id} className="relative flex items-start gap-3 rounded-2xl px-3 py-3 transition-colors hover:bg-background focus-within:bg-background">
               <div className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-secondary text-muted-foreground">
                 <Icon className="size-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{r.title}</p>
+                <p className="truncate font-medium">
+                  {/* stretched link: the whole row opens the review; the retry button sits above it (z-10) */}
+                  <Link href={`/inbox/${r.id}`} className="rounded-sm outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-3 focus-visible:after:ring-ring/50">
+                    {r.title}
+                  </Link>
+                </p>
                 <p className="mt-0.5 truncate text-sm text-muted-foreground">
                   {r.url ?? r.kind} · {ago(r.created_at)}
                   {r.sensitivity !== "private" && (
@@ -102,7 +108,7 @@ export function SourceList({ rows }: { rows: SourceRow[] }) {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {retryable(r) && (
-                  <Button size="sm" variant="ghost" disabled={pending} onClick={() => start(() => retry(r.id))} aria-label="Relancer">
+                  <Button size="sm" variant="ghost" className="relative z-10" disabled={pending} onClick={() => start(() => retry(r.id))} aria-label="Relancer">
                     <RotateCw className={pending ? "size-3.5 animate-spin" : "size-3.5"} />
                   </Button>
                 )}
