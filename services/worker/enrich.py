@@ -78,6 +78,9 @@ def _str(v, n: int) -> str | None:
     return v.strip()[:n] if isinstance(v, str) and v.strip() else None
 
 
+_JUNK_VALUE = re.compile(r"^\W*(not specified|unspecified|unknown|n/?a|none|null|non (précisé|spécifié|renseigné)|inconnu|aucun[e]?|-+)\W*$", re.I)
+
+
 def validate(raw: dict, text: str, allowed_categories=None) -> dict:
     """Clamp and filter model output. Raises ValueError only if there is no usable summary."""
     if not isinstance(raw, dict):
@@ -125,9 +128,14 @@ def validate(raw: dict, text: str, allowed_categories=None) -> dict:
         if not attr:
             continue
         num = c.get("value_num")
+        vt = _str(c.get("value_text"), 300)
+        if vt and _JUNK_VALUE.match(vt):
+            vt = None
+        if vt is None and not (isinstance(num, (int, float)) and not isinstance(num, bool)):
+            continue  # small local models pad schemas with "Not specified": no value, no claim
         claims.append({
             "entity": ent, "attribute": attr,
-            "value_text": _str(c.get("value_text"), 300),
+            "value_text": vt,
             "value_num": float(num) if isinstance(num, (int, float)) and not isinstance(num, bool) else None,
             "unit": _str(c.get("unit"), 30), "quote": quote,
             "evidence_kind": c.get("evidence_kind") if c.get("evidence_kind") in EVIDENCE else "inference",

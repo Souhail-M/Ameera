@@ -513,3 +513,13 @@ def test_enrich_without_categories_drops_proposals_and_prompt_says_none(monkeypa
     assert "aucune" in captured["system"]
     assert not [sql for sql, _ in conn.calls if sql.startswith("INSERT INTO category_entities")]
     assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_entities")] == [("theme-1", "ent-1")]
+
+
+def test_valueless_claims_are_dropped():
+    doc = "Free People API : open source, no subscriptions."
+    raw = {"summary": "x", "entities": [{"name": "Free People API", "kind": "api"}],
+           "claims": [{"entity": "Free People API", "attribute": a, "value_text": v, "evidence_kind": "docs",
+                       "confidence": "medium", "quote": "open source"} for a, v in
+                      [("mteb_score", "Not specified"), ("ram_gb", "N/A"), ("x", ""), ("license", "Open source")]]}
+    out = enrich.validate(raw, doc)
+    assert [c["attribute"] for c in out["claims"]] == ["license"]
