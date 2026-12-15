@@ -10,5 +10,5 @@ Jeux d'évaluation d'AMEERA, exécutables sans dépendance (stdlib Python).
 6. Garder un bon équilibre : toute nouvelle paire `dup=false` doit être un cas difficile (versions consécutives, même sujet, même gabarit).
 7. Une traduction FR/EN est `dup=false` : SimHash ne détecte pas les doublons inter-langues, c'est le rôle des embeddings.
 8. Ne jamais mettre de données personnelles réelles dans les textes.
-9. Le jeu de 20 requêtes de recherche (rappel de la recherche hybride) arrivera avec le sprint recherche (S6) : `eval/search_queries.jsonl`, à définir.
+9. Recherche hybride (S6) : `search_corpus.jsonl` (12 documents synthétiques) et `search_queries.jsonl` (20 requêtes FR, mots-clés et paraphrases, avec le document attendu). `run_search_eval.py` tourne **dans le conteneur worker** (modèle d'embedding + Postgres) : `docker cp eval <worker>:/tmp/eval && docker exec -w /app <worker> python /tmp/eval/run_search_eval.py`. Il sème le corpus (`metadata.eval`), mesure hit@1 et hit@3, puis nettoie. Critère : hit@3 ≥ 85 %.
 10. Le seuil retenu doit être reporté dans `dedup.py` après chaque modification du jeu.

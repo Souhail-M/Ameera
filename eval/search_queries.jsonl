@@ -1,0 +1,20 @@
+{"q": "Comment indexer des vecteurs dans Postgres ?", "expect": "d1"}
+{"q": "à quoi sert hnsw.ef_search", "expect": "d1"}
+{"q": "quelle dimension pour les embeddings gemma", "expect": "d2"}
+{"q": "le modèle d'embedding utilise-t-il des prompts différents pour les requêtes ?", "expect": "d2"}
+{"q": "combien de tokens par seconde sur le CPU ARM", "expect": "d3"}
+{"q": "combien de temps Ollama garde le modèle en mémoire", "expect": "d3"}
+{"q": "comment déployer sur le serveur avec docker compose", "expect": "d4"}
+{"q": "Gemini utilise mes données pour s'entraîner ?", "expect": "d5"}
+{"q": "pourquoi des erreurs 503 sur l'API gratuite", "expect": "d5"}
+{"q": "détecter des textes presque identiques", "expect": "d6"}
+{"q": "quel seuil de distance de Hamming", "expect": "d6"}
+{"q": "OCR en français sur ARM", "expect": "d7"}
+{"q": "paddle wheel aarch64", "expect": "d7"}
+{"q": "comment restaurer une sauvegarde chiffrée", "expect": "d8"}
+{"q": "où est la clé privée de backup", "expect": "d8"}
+{"q": "empêcher le serveur d'appeler des adresses internes", "expect": "d9"}
+{"q": "metadata 169.254.169.254", "expect": "d9"}
+{"q": "fusionner deux classements de recherche", "expect": "d10"}
+{"q": "recherche plein texte insensible aux accents", "expect": "d11"}
+{"q": "limites du free tier Oracle ARM", "expect": "d12"}
