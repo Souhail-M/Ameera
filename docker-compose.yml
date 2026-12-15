@@ -44,6 +44,7 @@ services:
       OLLAMA_MODEL: ${OLLAMA_MODEL:-hf.co/LiquidAI/LFM3-1.7B-GGUF:QAD-Q4_0}
       HF_TOKEN: ${HF_TOKEN:-}
       OMP_NUM_THREADS: "2"
+    expose: ["8001"] # internal API for the web tier (search, chat); never published
     volumes:
       - ${HOST_DATA_DIR:-/data/ameera}:/data
       - ${HOST_MODELS_DIR:-/data/ameera-models}:/models
@@ -63,6 +64,7 @@ services:
       AUTH_PASSWORD_HASH: ${AUTH_PASSWORD_HASH:?AUTH_PASSWORD_HASH requis}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
       OLLAMA_BASE_URL: http://ollama:11434
+      WORKER_URL: http://worker:8001
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
     volumes:
       - ${HOST_DATA_DIR:-/data/ameera}:/data

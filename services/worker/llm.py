@@ -34,15 +34,17 @@ def max_chars(provider: str) -> int:
     return GEMINI_MAX_CHARS if provider == "gemini" else LOCAL_MAX_CHARS
 
 
-def _gemini(model: str, system: str, prompt: str, schema: dict) -> tuple[str, dict]:
+def _gemini(model: str, system: str, prompt: str, schema: dict | None, max_out: int = 8192) -> tuple[str, dict]:
+    cfg = {"temperature": 0, "maxOutputTokens": max_out}
+    if schema is not None:
+        cfg |= {"responseMimeType": "application/json", "responseJsonSchema": schema}
     r = httpx.post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": GEMINI_KEY},
         json={
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": schema,
-                                 "temperature": 0, "maxOutputTokens": 8192},
+            "generationConfig": cfg,
         },
         timeout=240,  # free tier is slow and spiky (100 s observed under load)
     )
@@ -54,16 +56,15 @@ def _gemini(model: str, system: str, prompt: str, schema: dict) -> tuple[str, di
     return text, {"tokens_in": u.get("promptTokenCount"), "tokens_out": u.get("candidatesTokenCount")}
 
 
-def _ollama(system: str, prompt: str, schema: dict) -> tuple[str, dict]:
-    r = httpx.post(
-        f"{OLLAMA_URL}/api/chat",
-        json={
-            "model": OLLAMA_MODEL, "stream": False, "think": False, "format": schema, "keep_alive": "10m",
-            "options": {"num_ctx": 4096, "temperature": 0, "num_predict": LOCAL_NUM_PREDICT},
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        },
-        timeout=LOCAL_TIMEOUT,
-    )
+def _ollama(system: str, prompt: str, schema: dict | None, num_predict: int | None = None, num_ctx: int = 4096) -> tuple[str, dict]:
+    body = {
+        "model": OLLAMA_MODEL, "stream": False, "think": False, "keep_alive": "10m",
+        "options": {"num_ctx": num_ctx, "temperature": 0, "num_predict": num_predict or LOCAL_NUM_PREDICT},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+    }
+    if schema is not None:
+        body["format"] = schema
+    r = httpx.post(f"{OLLAMA_URL}/api/chat", json=body, timeout=LOCAL_TIMEOUT)
     r.raise_for_status()
     d = r.json()
     if d.get("done_reason") == "length":
@@ -88,3 +89,22 @@ def generate_json(provider: str, system: str, prompt: str, schema: dict) -> tupl
     text, usage = _ollama(system, prompt, schema)
     usage["latency_ms"] = int((time.monotonic() - t0) * 1000)
     return json.loads(text), "ollama", OLLAMA_MODEL, usage
+
+
+def generate_text(provider: str, system: str, prompt: str, max_out: int = 700) -> tuple[str, str, str, dict]:
+    """Free-text answer (chat). Returns (text, provider, model, usage). Same model order as generate_json.
+    Gemini failure falls back to the local model: only public text was sent, local is the stricter side."""
+    if provider == "gemini":
+        for model in GEMINI_MODELS:
+            t0 = time.monotonic()
+            try:
+                text, usage = _gemini(model, system, prompt, None, max_out)
+                usage["latency_ms"] = int((time.monotonic() - t0) * 1000)
+                if text.strip():
+                    return text.strip(), "gemini", model, usage
+            except (httpx.HTTPError, ValueError):
+                continue
+    t0 = time.monotonic()
+    text, usage = _ollama(system, prompt, None, max_out, num_ctx=6144)
+    usage["latency_ms"] = int((time.monotonic() - t0) * 1000)
+    return text.strip(), "local", OLLAMA_MODEL, usage

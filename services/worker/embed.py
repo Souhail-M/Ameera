@@ -6,6 +6,7 @@ Text tower only (README: vision_config/audio_config = None -> 270M, ~2.6 GB peak
 import functools
 import os
 import re
+import threading
 
 MODEL = os.environ.get("EMBEDDING_MODEL", "google/embeddinggemma-2")
 DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
@@ -49,11 +50,19 @@ def _model():
     return m
 
 
+_LOCK = threading.Lock()  # the job loop and the HTTP thread (query embedding) share one torch model
+
+
 def embed_texts(texts: list[str], prompt_name: str = "document") -> list[list[float]]:
-    vecs = _model().encode(texts, prompt_name=prompt_name, normalize_embeddings=True, batch_size=4)
+    with _LOCK:
+        vecs = _model().encode(texts, prompt_name=prompt_name, normalize_embeddings=True, batch_size=4)
     if vecs.shape[1] != DIM or not bool((vecs == vecs).all()):  # NaN guard (dtype regressions)
         raise RuntimeError(f"Embeddings invalides : dims={vecs.shape[1]}, NaN={not bool((vecs == vecs).all())}")
     return vecs.tolist()
+
+
+def embed_query(text: str) -> list[float]:
+    return embed_texts([text[:2000]], prompt_name="query")[0]
 
 
 def embed_source(conn, source: dict) -> None:

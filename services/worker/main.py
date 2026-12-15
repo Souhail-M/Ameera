@@ -3,6 +3,7 @@
 Capture handlers: fetch (web page, PDF, image or GitHub repo by URL), file (uploaded PDF/image), note (text).
 Scanned PDFs and images go through OCR. A successful capture queues two stage jobs (S3): embed (chunks + vectors)
 and enrich (summary/entities/claims, routed by sensitivity). Stage failures never fail the source itself.
+S6: api.py serves /search and /chat on an internal port from a side thread.
 """
 import hashlib
 import json
@@ -18,6 +19,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+import api
 from dedup import find_near_duplicate, simhash64
 from embed import embed_source
 from enrich import enrich
@@ -239,6 +241,7 @@ def main() -> None:
     with psycopg.connect(DATABASE_URL, row_factory=dict_row) as conn:
         log("worker up", id=WORKER_ID)
         threading.Thread(target=heartbeat_loop, daemon=True).start()
+        threading.Thread(target=api.serve, daemon=True).start()
         while True:
             job = claim_job(conn)
             conn.commit()
