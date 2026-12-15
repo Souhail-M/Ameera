@@ -4,7 +4,7 @@ Base de connaissance personnelle, auto-hébergée, mono-utilisateur.
 
 Tu captures des liens, PDF, images, notes et repos GitHub. AMEERA les lit (OCR si besoin), en extrait des **claims sourcés**, les compare selon **tes critères**, et te laisse les interroger dans un **chat qui cite ses sources**. Rien de privé ne part chez un fournisseur d'IA.
 
-> Statut : **S1–S5** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims, thèmes, propositions de catégories), embeddings, santé, backups, revue (accepter/rejeter sources, entités, claims et catégories, fusion réversible), signalement des quasi-doublons, Library (fiches entités et thèmes), Réglages → Critères (éditeur YAML/Markdown, révisions immuables). Recherche hybride et chat arrivent ensuite. Décisions : [`docs/adr.md`](docs/adr.md).
+> Statut : **S1–S6** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims, thèmes, propositions de catégories), embeddings, santé, backups, revue (accepter/rejeter sources, entités, claims et catégories, fusion réversible), signalement des quasi-doublons, Library (fiches entités et thèmes), Réglages → Critères (éditeur YAML/Markdown, révisions immuables). Recherche hybride (vecteur + mots-clés + noms d'entités, fusion RRF) dans Library, chat cité avec sessions routé par sensibilité (public → Gemini, privé → local, `secret` → jamais envoyé à un modèle), projets manuels. Évaluations déterministes ensuite (S7). Décisions : [`docs/adr.md`](docs/adr.md).
 
 ## Comment ça marche
 
