@@ -3,6 +3,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { StatusPill } from "@/components/motion";
 import { db } from "@/lib/db";
+import { listActiveProjects } from "@/lib/projects";
+import { ProjectControl } from "./project-control";
 import { Review, type ClaimRow, type EntityRow } from "./review";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +17,7 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
   const { id } = await params;
   if (!UUID.test(id)) notFound();
 
-  const [src, ents, claims, next, cats] = await Promise.all([
+  const [src, ents, claims, next, cats, projects, member] = await Promise.all([
     db.query<{
       id: string; title: string; url: string | null; kind: string; status: string; sensitivity: string;
       summary: string | null; error: string | null; enrich: string | null; dup: Dup;
@@ -65,6 +67,8 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
         ORDER BY ce.entity_id, CASE ce.status WHEN 'proposed' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, c.name`,
       [id],
     ),
+    listActiveProjects(),
+    db.query<{ project_id: string }>("SELECT project_id FROM project_sources WHERE source_id = $1", [id]),
   ]);
   const s = src.rows[0];
   if (!s) notFound();
@@ -98,6 +102,8 @@ export default async function SourcePage({ params }: { params: Promise<{ id: str
           </a>
         )}
       </header>
+
+      <ProjectControl sourceId={s.id} projects={projects} memberOf={member.rows.map((r) => r.project_id)} />
 
       {dup && (
         <div role="note" className="flex items-start gap-3 rounded-2xl bg-amber-100 p-4 text-sm text-amber-950">

@@ -1,8 +1,10 @@
-import { ArrowRight, BookOpen, Boxes, FileText, Layers } from "lucide-react";
+import { ArrowRight, BookOpen, Boxes, FileText, FolderKanban, Layers, Shield } from "lucide-react";
 import Link from "next/link";
 import { EmptyState, Stagger, StaggerItem } from "@/components/motion";
 import { db } from "@/lib/db";
 import { cn } from "@/lib/utils";
+import { NewProject } from "./projects/new-project";
+import { SearchBox } from "./search-box";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +13,15 @@ type ThemeCard = {
   name: string;
   slug: string;
   summary: string | null;
+  source_count: number;
+  entity_count: number;
+};
+
+type ProjectCard = {
+  id: string;
+  name: string;
+  description: string | null;
+  sensitivity: string;
   source_count: number;
   entity_count: number;
 };
@@ -36,7 +47,7 @@ const ENTITY_STATUS: Record<string, { label: string; cls: string }> = {
 };
 
 export default async function LibraryPage() {
-  const [themes, entities] = await Promise.all([
+  const [themes, entities, projects] = await Promise.all([
     db.query<ThemeCard>(
       `SELECT t.id, t.name, t.slug, t.summary,
               (SELECT count(*)::int FROM theme_sources ts WHERE ts.theme_id = t.id) AS source_count,
@@ -75,10 +86,19 @@ export default async function LibraryPage() {
         WHERE e.status IN ('proposed', 'accepted')
         ORDER BY CASE e.status WHEN 'accepted' THEN 0 ELSE 1 END, e.canonical_name`,
     ),
+    db.query<ProjectCard>(
+      `SELECT p.id, p.name, p.description, p.sensitivity::text AS sensitivity,
+              (SELECT count(*)::int FROM project_sources ps WHERE ps.project_id = p.id) AS source_count,
+              (SELECT count(*)::int FROM project_entities pe WHERE pe.project_id = p.id) AS entity_count
+         FROM projects p
+        WHERE p.status = 'active'
+        ORDER BY p.name`,
+    ),
   ]);
 
   const themeRows = themes.rows;
   const entityRows = entities.rows;
+  const projectRows = projects.rows;
   const totalClaims = entityRows.reduce((sum, e) => sum + e.claim_count, 0);
 
   return (
@@ -106,6 +126,8 @@ export default async function LibraryPage() {
         </dl>
       </header>
 
+      <SearchBox />
+
       <nav aria-label="Sections de la Library" className="flex flex-wrap gap-2 text-sm">
         <a
           href="#themes"
@@ -118,6 +140,12 @@ export default async function LibraryPage() {
           className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <Boxes className="size-3.5" aria-hidden /> Entités <span className="tabular text-xs">{entityRows.length}</span>
+        </a>
+        <a
+          href="#projets"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <FolderKanban className="size-3.5" aria-hidden /> Projets <span className="tabular text-xs">{projectRows.length}</span>
         </a>
       </nav>
 
@@ -240,6 +268,50 @@ export default async function LibraryPage() {
                 </StaggerItem>
               );
             })}
+          </Stagger>
+        )}
+      </section>
+
+      <section id="projets" aria-labelledby="projects-title" className="scroll-mt-20 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="projects-title" className="text-lg font-semibold tracking-tight">Projets</h2>
+          <NewProject />
+        </div>
+        {projectRows.length === 0 ? (
+          <EmptyState
+            icon={<FolderKanban className="size-6" />}
+            title="Aucun projet pour l'instant"
+            hint="Un projet regroupe des sources et des entités pour discuter d'un sujet précis dans le chat."
+          />
+        ) : (
+          <Stagger className="grid gap-3 sm:grid-cols-2">
+            {projectRows.map((p) => (
+              <StaggerItem key={p.id}>
+                <Link
+                  href={`/library/projects/${p.id}`}
+                  className="group flex h-full flex-col gap-2 rounded-3xl bg-card p-5 transition-colors hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="min-w-0 text-base font-semibold tracking-tight text-pretty">{p.name}</h3>
+                    <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                  </div>
+                  {p.description ? (
+                    <p className="line-clamp-2 text-sm text-muted-foreground">{p.description}</p>
+                  ) : (
+                    <p className="text-sm text-muted-foreground italic">Pas de description.</p>
+                  )}
+                  <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 text-xs text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5"><Shield className="size-3.5" aria-hidden /> {p.sensitivity}</span>
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <FileText className="size-3.5" aria-hidden /> {p.source_count} source{p.source_count > 1 ? "s" : ""}
+                    </span>
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <Boxes className="size-3.5" aria-hidden /> {p.entity_count} entité{p.entity_count > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                </Link>
+              </StaggerItem>
+            ))}
           </Stagger>
         )}
       </section>
