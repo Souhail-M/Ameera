@@ -4,7 +4,7 @@ Base de connaissance personnelle, auto-hébergée, mono-utilisateur.
 
 Tu captures des liens, PDF, images, notes et repos GitHub. AMEERA les lit (OCR si besoin), en extrait des **claims sourcés**, les compare selon **tes critères**, et te laisse les interroger dans un **chat qui cite ses sources**. Rien de privé ne part chez un fournisseur d'IA.
 
-> Statut : **S1–S6** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims, thèmes, propositions de catégories), embeddings, santé, backups, revue (accepter/rejeter sources, entités, claims et catégories, fusion réversible), signalement des quasi-doublons, Library (fiches entités et thèmes), Réglages → Critères (éditeur YAML/Markdown, révisions immuables). Recherche hybride (vecteur + mots-clés + noms d'entités, fusion RRF) dans Library, chat cité avec sessions routé par sensibilité (public → Gemini, privé → local, `secret` → jamais envoyé à un modèle), projets manuels. Évaluations déterministes ensuite (S7). Décisions : [`docs/adr.md`](docs/adr.md).
+> Statut : **S1–S7** livrés — auth, capture (web, PDF, images, repos GitHub), OCR, extraction routée (résumé, entités, claims, thèmes, propositions de catégories), embeddings, santé, backups, revue (accepter/rejeter sources, entités, claims et catégories, fusion réversible), signalement des quasi-doublons, Library (fiches entités et thèmes), Réglages → Critères (éditeur YAML/Markdown, révisions immuables). Recherche hybride (vecteur + mots-clés + noms d'entités, fusion RRF) dans Library, chat cité avec sessions routé par sensibilité (public → Gemini, privé → local, `secret` → jamais envoyé à un modèle), projets manuels. Évaluations déterministes par profil (contraintes dures, normalisation min-max, pénalité `unknown`, poids), explication LLM routée (YAML prime, contradictions signalées), `stale` + relance, ré-extraction ciblée des nouveaux attributs. Décisions : [`docs/adr.md`](docs/adr.md).
 
 ## Comment ça marche
 
@@ -13,7 +13,8 @@ capture (URL · PDF · image · note)
    → worker : fetch anti-SSRF → snapshot → texte (PDF / OCR)
    → job embed  : chunks ~400 tokens → vecteurs 768 d (local, texte seul)
    → job enrich : résumé + entités + claims (LLM routé par sensibilité, JSON re-validé)
-   → revue → recherche hybride (FTS + vecteurs) → chat cité · fiches · évaluations   [suite]
+   → revue → recherche hybride (FTS + vecteurs) → chat cité · fiches · évaluations
+   → skills + export dist/ [suite]
 ```
 
 Chaque contenu porte une **sensibilité** (`public`, `private`, `secret`) qui décide quel modèle le voit :
@@ -47,7 +48,7 @@ packages/db/         migrations SQL (appliquées par le worker au démarrage)
 infra/oracle/        setup.sh — bootstrap de la VM (swap, dossiers, clé de backup, cron)
 infra/drills/        drills : OCR, embeddings, RAM, extraction (`extract_drill.py [gemini|local]`)
 infra/backup/        backup chiffré age → repo GitHub privé, + restore drill
-docs/adr.md          ADR-001..018
+docs/adr.md          ADR-001..021
 ```
 
 Services Compose : `web`, `worker`, `postgres` (pgvector pg17), `ollama`. Chacun a un `mem_limit`.
