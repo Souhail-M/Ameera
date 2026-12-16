@@ -45,6 +45,45 @@ def parse_frontmatter(body_md) -> dict:
     return {}
 
 
+REQUIRED_CRITERIA_KEYS = ("dimensions", "profiles")
+
+
+def split_criteria_document(body_md) -> tuple[dict, str]:
+    """Return (YAML frontmatter mapping, Markdown prose after the closing `---`). Tolerates malformed input."""
+    if not isinstance(body_md, str):
+        return {}, ""
+    lines = body_md.lstrip("\ufeff").splitlines()
+    i = 0
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i >= len(lines) or lines[i].strip() != "---":
+        return {}, body_md.strip()
+    start = i + 1
+    for j in range(start, len(lines)):
+        if lines[j].strip() == "---":
+            try:
+                data = yaml.safe_load("\n".join(lines[start:j]))
+            except Exception:  # noqa: BLE001 — malformed YAML must never break evaluation
+                data = {}
+            if not isinstance(data, dict):
+                data = {}
+            return data, "\n".join(lines[j + 1:]).strip()
+    return {}, ""
+
+
+def resolve_criteria(parsed, body_md) -> tuple[dict, str]:
+    """Prefer the stored parsed frontmatter when it has the required keys, else parse body_md."""
+    frontmatter, prose = split_criteria_document(body_md)
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            parsed = None
+    if isinstance(parsed, dict) and all(k in parsed for k in REQUIRED_CRITERIA_KEYS):
+        return parsed, prose
+    return frontmatter, prose
+
+
 def extract_attributes(doc) -> list[str]:
     """Ordered unique attribute names: hard_constraints[].attribute then dimensions.<dim>.attributes[].name."""
     if not isinstance(doc, dict):

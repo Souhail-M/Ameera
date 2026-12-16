@@ -1,6 +1,7 @@
-import { ArrowRight, BookOpen, Boxes, FileText, FolderKanban, Layers, Shield } from "lucide-react";
+import { ArrowRight, BookOpen, Boxes, ClipboardList, FileText, FolderKanban, Layers, Shield, Tag } from "lucide-react";
 import Link from "next/link";
 import { EmptyState, Stagger, StaggerItem } from "@/components/motion";
+import { parseCriteriaDocument } from "@/lib/criteria";
 import { db } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { NewProject } from "./projects/new-project";
@@ -26,6 +27,18 @@ type ProjectCard = {
   entity_count: number;
 };
 
+type CategoryCardRow = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  sensitivity: string;
+  latest_body_md: string | null;
+  candidate_count: number;
+};
+
+type CategoryCard = CategoryCardRow & { profile_count: number };
+
 type EntityCategory = { id: string; name: string; slug: string; status: string };
 
 type EntityCard = {
@@ -47,7 +60,7 @@ const ENTITY_STATUS: Record<string, { label: string; cls: string }> = {
 };
 
 export default async function LibraryPage() {
-  const [themes, entities, projects] = await Promise.all([
+  const [themes, entities, projects, categories] = await Promise.all([
     db.query<ThemeCard>(
       `SELECT t.id, t.name, t.slug, t.summary,
               (SELECT count(*)::int FROM theme_sources ts WHERE ts.theme_id = t.id) AS source_count,
@@ -94,11 +107,41 @@ export default async function LibraryPage() {
         WHERE p.status = 'active'
         ORDER BY p.name`,
     ),
+    db.query<CategoryCardRow>(
+      `SELECT c.id, c.name, c.slug, c.description,
+              c.criteria_sensitivity::text AS sensitivity,
+              r.body_md AS latest_body_md,
+              COALESCE((
+                SELECT count(DISTINCT coalesce(e.merged_into_id, e.id))::int
+                  FROM category_entities ce
+                  JOIN entities e ON e.id = ce.entity_id
+                 WHERE ce.category_id = c.id
+                   AND ce.status = 'accepted'
+                   AND e.status <> 'rejected'
+              ), 0) AS candidate_count
+         FROM categories c
+         LEFT JOIN LATERAL (
+           SELECT body_md
+             FROM criteria_revisions
+            WHERE category_id = c.id
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+         ) r ON true
+        ORDER BY c.name`,
+    ),
   ]);
 
   const themeRows = themes.rows;
   const entityRows = entities.rows;
   const projectRows = projects.rows;
+  const categoryRows: CategoryCard[] = categories.rows.map((c) => {
+    let profileCount = 0;
+    if (c.latest_body_md) {
+      const parsed = parseCriteriaDocument(c.latest_body_md);
+      if (parsed.ok) profileCount = Object.keys(parsed.parsed.profiles).length;
+    }
+    return { ...c, profile_count: profileCount };
+  });
   const totalClaims = entityRows.reduce((sum, e) => sum + e.claim_count, 0);
 
   return (
@@ -134,6 +177,12 @@ export default async function LibraryPage() {
           className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <Layers className="size-3.5" aria-hidden /> Thèmes <span className="tabular text-xs">{themeRows.length}</span>
+        </a>
+        <a
+          href="#categories"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <ClipboardList className="size-3.5" aria-hidden /> Catégories <span className="tabular text-xs">{categoryRows.length}</span>
         </a>
         <a
           href="#entites"
@@ -185,6 +234,51 @@ export default async function LibraryPage() {
                     </span>
                     <span className="tabular inline-flex items-center gap-1.5">
                       <Boxes className="size-3.5" aria-hidden /> {t.entity_count} entité{t.entity_count > 1 ? "s" : ""}
+                    </span>
+                  </div>
+                </Link>
+              </StaggerItem>
+            ))}
+          </Stagger>
+        )}
+      </section>
+
+      <section id="categories" aria-labelledby="categories-title" className="scroll-mt-20 space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="categories-title" className="text-lg font-semibold tracking-tight">Catégories</h2>
+          <span className="tabular text-sm text-muted-foreground">
+            {categoryRows.length} catégorie{categoryRows.length > 1 ? "s" : ""}
+          </span>
+        </div>
+        {categoryRows.length === 0 ? (
+          <EmptyState
+            icon={<ClipboardList className="size-6" />}
+            title="Aucune catégorie pour l'instant"
+            hint="Les catégories de critères et leurs profils se configurent dans Réglages → Critères."
+          />
+        ) : (
+          <Stagger className="grid gap-3 sm:grid-cols-2">
+            {categoryRows.map((c) => (
+              <StaggerItem key={c.id}>
+                <Link
+                  href={`/library/categories/${c.slug}`}
+                  className="group flex h-full flex-col gap-2 rounded-3xl bg-card p-5 transition-colors hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="min-w-0 text-base font-semibold tracking-tight text-pretty">{c.name}</h3>
+                    <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                  </div>
+                  {c.description ? (
+                    <p className="line-clamp-3 text-sm text-muted-foreground">{c.description}</p>
+                  ) : (
+                    <p className="text-sm text-muted-foreground italic">Pas de description.</p>
+                  )}
+                  <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 text-xs text-muted-foreground">
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <Tag className="size-3.5" aria-hidden /> {c.candidate_count} candidat{c.candidate_count > 1 ? "s" : ""} accepté{c.candidate_count > 1 ? "s" : ""}
+                    </span>
+                    <span className="tabular inline-flex items-center gap-1.5">
+                      <Layers className="size-3.5" aria-hidden /> {c.profile_count} profil{c.profile_count > 1 ? "s" : ""}
                     </span>
                   </div>
                 </Link>

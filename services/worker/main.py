@@ -23,8 +23,10 @@ import api
 from dedup import find_near_duplicate, simhash64
 from embed import embed_source
 from enrich import enrich
+from evaluate import run_evaluation
 from extract import image_ext, ocr_image, pdf_extract
 from github import RateLimited, fetch_repo, parse_repo
+from reextract import reextract_source
 from ssrf import Blocked, safe_get
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -109,6 +111,7 @@ def handle_note(conn, source: dict) -> dict:
 
 HANDLERS = {"fetch": handle_fetch, "file": handle_file, "note": handle_note}
 STAGES = {"embed": embed_source, "enrich": enrich}  # run after a capture; write their own results
+STAGE_TYPES = set(STAGES) | {"evaluate", "reextract"}  # stage-like: failures never fail the source
 
 
 def enqueue_stages(conn, sid) -> None:
@@ -127,7 +130,7 @@ def claim_job(conn):
           SELECT id FROM jobs
           WHERE (status='queued' AND run_after <= now())
              OR (status='running' AND locked_at < now() - interval '15 minutes')
-          ORDER BY (type IN ('embed','enrich')), run_after  -- captures first: a slow LLM job must not starve them
+          ORDER BY (type IN ('embed','enrich','evaluate','reextract')), run_after  -- captures first: a slow LLM job must not starve them
           FOR UPDATE SKIP LOCKED LIMIT 1)
         RETURNING *""",
         (WORKER_ID,),
@@ -148,7 +151,43 @@ def run_stage(conn, job: dict) -> None:
         fail_job(conn, job, e, sid)
 
 
+def run_evaluate_job(conn, job: dict) -> None:
+    payload = job.get("payload") or {}
+    eid = payload.get("evaluation_id")
+    try:
+        if eid:
+            row = conn.execute("SELECT id FROM evaluations WHERE id=%s", (eid,)).fetchone()
+            if row:
+                run_evaluation(conn, eid)
+        conn.execute("UPDATE jobs SET status='done', locked_by=NULL, updated_at=now() WHERE id=%s", (job["id"],))
+        conn.commit()
+        log("job done", job=str(job["id"]), type=job["type"])
+    except Exception as e:  # noqa: BLE001
+        conn.rollback()
+        fail_job(conn, job, e, None)
+
+
+def run_reextract_job(conn, job: dict) -> None:
+    payload = job.get("payload") or {}
+    sid = payload.get("source_id")
+    attrs = payload.get("attributes")
+    try:
+        source = conn.execute("SELECT * FROM sources WHERE id=%s", (sid,)).fetchone()
+        if source and source["status"] != "superseded":
+            reextract_source(conn, source, attrs)
+        conn.execute("UPDATE jobs SET status='done', locked_by=NULL, updated_at=now() WHERE id=%s", (job["id"],))
+        conn.commit()
+        log("job done", job=str(job["id"]), type=job["type"])
+    except Exception as e:  # noqa: BLE001 — stage-like: never fail the source
+        conn.rollback()
+        fail_job(conn, job, e, sid)
+
+
 def run_job(conn, job: dict) -> None:
+    if job["type"] == "evaluate":
+        return run_evaluate_job(conn, job)
+    if job["type"] == "reextract":
+        return run_reextract_job(conn, job)
     if job["type"] in STAGES:
         return run_stage(conn, job)
     sid = job["payload"]["source_id"]
@@ -192,7 +231,7 @@ def run_job(conn, job: dict) -> None:
 
 
 def fail_job(conn, job: dict, e: Exception, sid) -> None:
-    stage = job["type"] in STAGES
+    stage = job["type"] in STAGE_TYPES
     limited = isinstance(e, RateLimited)  # not the source's fault: wait out the hourly window, keep attempts
     status = getattr(getattr(e, "response", None), "status_code", 0)
     client_error = 400 <= status < 500 and status not in (408, 429)  # 404/403/400 won't fix themselves
@@ -211,6 +250,21 @@ def fail_job(conn, job: dict, e: Exception, sid) -> None:
             "UPDATE sources SET status=%s, error=%s, updated_at=now() WHERE id=%s",
             ("failed" if permanent else "captured", msg, sid),
         )
+    elif job["type"] == "evaluate":
+        eid = (job.get("payload") or {}).get("evaluation_id")
+        if eid:
+            if permanent:
+                conn.execute(
+                    "UPDATE evaluations SET run_state='error', error=%s, updated_at=now() WHERE id=%s",
+                    (msg, eid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE evaluations SET run_state='queued', error=NULL, updated_at=now() WHERE id=%s",
+                    (eid,),
+                )
+    elif job["type"] == "reextract":
+        pass  # source stays untouched (stage-like, no enrich state)
     elif permanent:  # the source stays usable (needs_review); the Inbox shows what is missing
         conn.execute(
             "UPDATE sources SET metadata = metadata || %s, updated_at=now() WHERE id=%s",
