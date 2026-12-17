@@ -1,4 +1,4 @@
-from analyse import grounded
+from analyse import grounded, sentences
 from digest import clip, redact
 
 SECRETS = [
@@ -24,12 +24,19 @@ def test_redaction_happens_before_truncation_and_keeps_prose():
     assert redact(prose) == prose
 
 
-def test_advice_must_quote_its_source():
-    sources = [{"id": "s1", "title": "A", "url": None, "excerpt": "Use **container queries** for responsive component layouts."}]
-    ok = {"source": 1, "type": "skill", "citation": "Use container queries for responsive component layouts", "conseil": "Utilise-les."}
-    bad = [{**ok, "source": 2}, {**ok, "citation": "Always rewrite everything in Rust today"}, {**ok, "citation": "Use"},
-           {**ok, "conseil": "  "}, "x", None]
+def test_advice_must_point_at_a_sentence_of_its_source():
+    sources = [{"id": "s1", "title": "A", "url": None, "sentences": ["Use container queries for layouts.", "Prefer native dialogs."]}]
+    ok = {"source": 1, "phrase": 2, "type": "skill", "conseil": "Utilise <dialog>."}
+    bad = [{**ok, "source": 2}, {**ok, "phrase": 3}, {**ok, "phrase": 0}, {**ok, "phrase": "2"}, {**ok, "conseil": "  "}, "x", None]
     out = grounded([*bad, ok, ok], sources)
-    assert [(c["advice"], c["type"], c["source_id"]) for c in out] == [("Utilise-les.", "skill", "s1")]
+    assert [(c["advice"], c["type"], c["quote"], c["source_id"]) for c in out] == [
+        ("Utilise <dialog>.", "skill", "Prefer native dialogs.", "s1")]
     assert grounded([{**ok, "type": "bogus"}], sources)[0]["type"] == "pratique"
     assert grounded("nope", sources) == []
+
+
+def test_sentences_split_markdown_and_respect_budget():
+    text = "# Titre court\n- **Licence** : [MIT](https://x) pour tout le projet. Deuxième phrase assez longue ici !\n| ok |"
+    assert sentences(text) == ["Licence : MIT pour tout le projet.", "Deuxième phrase assez longue ici !"]
+    assert len(sentences("Une phrase de plus de vingt-cinq caractères. " * 40)) == 8
+    assert sum(map(len, sentences("x" * 30 + ". " + "y" * 690 + "."))) <= 700
