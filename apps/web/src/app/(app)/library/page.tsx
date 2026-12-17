@@ -67,6 +67,7 @@ export default async function LibraryPage() {
               (SELECT count(*)::int FROM theme_entities te JOIN entities e ON e.id = te.entity_id
                 WHERE te.theme_id = t.id AND e.status <> 'rejected') AS entity_count
          FROM themes t
+        WHERE EXISTS (SELECT 1 FROM theme_sources ts WHERE ts.theme_id = t.id)
         ORDER BY t.name`,
     ),
     db.query<EntityCard>(

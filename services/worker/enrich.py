@@ -52,7 +52,8 @@ Réponds uniquement avec le JSON demandé, dans la langue du document.
   quote = extrait COPIÉ MOT POUR MOT du document (max 200 caractères) qui prouve le fait.
   evidence_kind : vendor_claim (l'éditeur parle de son propre produit), docs, independent_benchmark, user_eval, inference.
   confidence : high seulement si le chiffre ou le fait est explicite dans la quote.
-- themes : au plus 4 sujets récurrents du document (name court, summary factuel en 1 à 2 phrases, entities = noms exacts des entités listées auxquelles il se rapporte).
+- themes : 1 ou 2 sujets LARGES pour classer le document (un domaine, jamais un détail ni un nom de produit). Recopie EXACTEMENT un nom de la liste ci-dessous s'il convient ; ne crée un nouveau thème (un seul, nom de 1 à 3 mots) que si aucun ne convient. summary = 1 phrase ; entities = noms exacts des entités listées concernées.
+{themes}
 Ne rien inventer. Si rien n'est vérifiable, claims = []."""
 
 
@@ -81,7 +82,7 @@ def _str(v, n: int) -> str | None:
 _JUNK_VALUE = re.compile(r"^\W*(not specified|unspecified|unknown|n/?a|none|null|non (précisé|spécifié|renseigné)|inconnu|aucun[e]?|-+)\W*$", re.I)
 
 
-def validate(raw: dict, text: str, allowed_categories=None) -> dict:
+def validate(raw: dict, text: str, allowed_categories=None, existing_themes=None) -> dict:
     """Clamp and filter model output. Raises ValueError only if there is no usable summary."""
     if not isinstance(raw, dict):
         raw = {}
@@ -141,18 +142,17 @@ def validate(raw: dict, text: str, allowed_categories=None) -> dict:
             "evidence_kind": c.get("evidence_kind") if c.get("evidence_kind") in EVIDENCE else "inference",
             "confidence": c.get("confidence") if c.get("confidence") in CONFIDENCE else "low",
         })
-    themes = []
+    known = {slugify(t["name"]): t["slug"] for t in existing_themes or []}
+    picked, new = [], []
     seen_themes: set[str] = set()
     raw_themes = raw.get("themes")
     if isinstance(raw_themes, list):
         for t in raw_themes:
-            if len(themes) >= 4:
-                break
             if not isinstance(t, dict):
                 continue
             name, summary_t = _str(t.get("name"), 80), _str(t.get("summary"), 400)
             tslug = slugify(name) if name else ""
-            if not tslug or not summary_t or tslug in seen_themes:
+            if not tslug or tslug in seen_themes or (tslug not in known and not summary_t):
                 continue
             t_entities: list[str] = []
             raw_ents = t.get("entities")
@@ -166,7 +166,10 @@ def validate(raw: dict, text: str, allowed_categories=None) -> dict:
                         if len(t_entities) >= 8:
                             break
             seen_themes.add(tslug)
-            themes.append({"slug": tslug, "name": name, "summary": summary_t, "entities": t_entities})
+            (picked if tslug in known else new).append(
+                {"slug": known.get(tslug, tslug), "name": name, "summary": summary_t, "entities": t_entities})
+    # One source must not spawn its own themes: existing ones win, at most one new theme otherwise.
+    themes = picked[:2] or new[:1]
     return {"summary": summary, "entities": list(entities.items()), "claims": claims, "themes": themes}
 
 
@@ -196,6 +199,16 @@ def suggest_merge(conn, eid, name: str, kind: str) -> None:
         )
 
 
+# Theme names go into the prompt: a cloud model only sees themes already attached to a public source.
+THEMES_SQL = """
+SELECT t.slug, t.name FROM themes t
+ WHERE EXISTS (SELECT 1 FROM theme_sources ts JOIN sources s ON s.id = ts.source_id
+                WHERE ts.theme_id = t.id AND (%s OR s.sensitivity = 'public'))
+ ORDER BY (SELECT count(*) FROM theme_sources ts2 WHERE ts2.theme_id = t.id) DESC, t.name
+ LIMIT 30
+"""
+
+
 def enrich(conn, source: dict) -> None:
     sid, sens = source["id"], source["sensitivity"]
     provider = llm.route(sens)
@@ -217,11 +230,15 @@ def enrich(conn, source: dict) -> None:
         category_block = "\n".join(lines)
     else:
         category_block = "Catégories disponibles : aucune."
-    system = SYSTEM.format(n_ent=5 if small else 12, n_cl=6 if small else 20, categories=category_block)
+    themes = conn.execute(THEMES_SQL, (small,)).fetchall() or []
+    theme_block = "Thèmes existants : " + ("; ".join(" ".join(t["name"].split()) for t in themes) or "aucun") + "."
+    system = SYSTEM.format(n_ent=5 if small else 12, n_cl=6 if small else 20, categories=category_block,
+                           themes=theme_block)
     prompt = f"Titre : {source['title'] or '(sans titre)'}\n\n<document>\n{text}\n</document>"
     raw, prov, model, usage = llm.generate_json(provider, system, prompt, SCHEMA)
-    data = validate(raw, text, set(cat_by_slug))
+    data = validate(raw, text, set(cat_by_slug), themes)
     if prov == "ollama":  # local models are overconfident (everything came back "high" in the S3 test): cap it
+        data["themes"] = data["themes"][:1]  # and they fill the second theme slot with an off-topic one
         for c in data["claims"]:
             c["confidence"] = "medium" if c["confidence"] == "high" else c["confidence"]
 
@@ -244,7 +261,9 @@ def enrich(conn, source: dict) -> None:
                     "INSERT INTO category_entities (category_id, entity_id, status) VALUES (%s,%s,'proposed') ON CONFLICT DO NOTHING",
                     (cat["id"], ids[slug]),
                 )
-    for t in data.get("themes", []):
+    if data["themes"]:  # re-extraction replaces the source's themes instead of piling them up
+        conn.execute("DELETE FROM theme_sources WHERE source_id=%s", (sid,))
+    for t in data["themes"]:
         row = conn.execute(
             """INSERT INTO themes (name, slug, summary) VALUES (%s,%s,%s)
                ON CONFLICT (slug) DO UPDATE SET summary = CASE WHEN themes.summary IS NULL OR btrim(themes.summary) = ''

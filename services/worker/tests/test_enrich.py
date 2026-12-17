@@ -319,7 +319,8 @@ def test_local_http_error_propagates(monkeypatch):
 # ------------------------------------------------- enrich() orchestration
 
 class FakeConn:
-    def __init__(self, categories=None, entity_id="ent-1", theme_id="theme-1"):
+    def __init__(self, categories=None, entity_id="ent-1", theme_id="theme-1", themes=None):
+        self.themes = themes or []
         self.calls: list[tuple[str, tuple]] = []
         self.categories = categories or []
         self.entity_id = entity_id
@@ -337,7 +338,7 @@ class FakeConn:
         return {"id": self.entity_id, "created": False}  # created=False: no merge-suggestion query
 
     def fetchall(self):
-        return list(self.categories)
+        return list(self.themes if self._last_sql.startswith("SELECT t.slug, t.name FROM themes") else self.categories)
 
 
 SRC = {"id": "s1", "sensitivity": "public", "title": "T", "content_text": DOC + " " + "x" * 60}
@@ -426,8 +427,7 @@ def test_validate_themes_filter_entities_and_dedupe():
     out = validate(data, DOC)
     assert out["themes"] == [
         {"slug": "modeles-locaux", "name": "Modèles locaux", "summary": "Sujet.", "entities": ["qwen3-4b", "gpt-4"]},
-        {"slug": "sans-entites", "name": "Sans entités", "summary": "Autre.", "entities": []},
-    ]
+    ]  # no existing theme: one new theme at most
 
 
 def test_validate_themes_caps_lengths_and_tolerates_non_list():
@@ -435,13 +435,44 @@ def test_validate_themes_caps_lengths_and_tolerates_non_list():
     themes = [{"name": "N" * 200, "summary": "S" * 900, "entities": [f"E{i}" for i in range(10)]}] + [
         {"name": f"T{i}", "summary": "ok"} for i in range(6)]
     out = validate({"summary": "ok", "entities": ents, "claims": [], "themes": themes}, DOC)
-    assert len(out["themes"]) == 4
+    assert len(out["themes"]) == 1
     first = out["themes"][0]
     assert len(first["name"]) == 80 and len(first["slug"]) <= 80 and len(first["summary"]) == 400
     assert first["entities"] == [f"e{i}" for i in range(8)]
-    assert [t["slug"] for t in out["themes"][1:]] == ["t0", "t1", "t2"]
     assert validate({"summary": "ok", "entities": [], "claims": [], "themes": "nope"}, DOC)["themes"] == []
     assert validate({"summary": "ok", "entities": [], "claims": [], "themes": None}, DOC)["themes"] == []
+
+
+def test_validate_themes_prefer_existing_over_new():
+    have = [{"slug": "ocr-et-documents", "name": "OCR et documents"}, {"slug": "agents", "name": "Agents"},
+            {"slug": "llm", "name": "Modèles LLM"}]
+    data = {"summary": "ok", "entities": [], "claims": [], "themes": [
+        {"name": "Parse 5.1", "summary": "Détail."}, {"name": "ocr et DOCUMENTS"}, {"name": "Modèles LLM", "summary": "x"},
+        {"name": "Agents", "summary": "x"}]}
+    assert [t["slug"] for t in validate(data, DOC, None, have)["themes"]] == ["ocr-et-documents", "llm"]
+
+
+def test_enrich_local_model_keeps_one_theme(monkeypatch):
+    out = {"summary": "Fiche.", "themes": [{"name": "OCR"}, {"name": "Agents"}]}
+    have = [{"slug": "ocr", "name": "OCR"}, {"slug": "agents", "name": "Agents"}]
+    for key, provider, expected in (("", "ollama", 1), ("k", "gemini", 2)):
+        monkeypatch.setattr(llm, "GEMINI_KEY", key)
+        monkeypatch.setattr(llm, "generate_json", _fake_llm(out, provider=provider))
+        conn = FakeConn(themes=have)
+        enrich.enrich(conn, SRC)
+        assert len([1 for sql, _ in conn.calls if sql.startswith("INSERT INTO theme_sources")]) == expected
+
+
+def test_enrich_theme_list_is_in_the_prompt_and_public_only_for_gemini(monkeypatch):
+    for key, only_local in (("", True), ("k", False)):
+        monkeypatch.setattr(llm, "GEMINI_KEY", key)
+        captured = {}
+        monkeypatch.setattr(llm, "generate_json", _fake_llm({"summary": "Fiche."}, captured))
+        conn = FakeConn(themes=[{"slug": "ocr-et-documents", "name": "OCR et\ndocuments"}])
+        enrich.enrich(conn, SRC)
+        assert "Thèmes existants : OCR et documents." in captured["system"]
+        assert [p for sql, p in conn.calls if sql.startswith("SELECT t.slug, t.name FROM themes")] == [(only_local,)]
+        assert not [sql for sql, _ in conn.calls if sql.startswith("DELETE FROM theme_sources")]
 
 
 CATS = [{"id": "cat-ocr", "slug": "ocr", "name": "OCR", "description": None, "parsed": None,
@@ -484,10 +515,10 @@ def test_enrich_persists_category_entities_and_themes(monkeypatch):
     assert params == ("cat-ocr", "ent-1") and "'proposed'" in sql and "ON CONFLICT DO NOTHING" in sql
 
     theme_calls = [(sql, p) for sql, p in conn.calls if sql.startswith("INSERT INTO themes ")]
-    assert [p for _, p in theme_calls] == [("OCR local", "ocr-local", "Sujet récurrent."),
-                                           ("Sans entités", "sans-entites", "Autre sujet.")]
+    assert [p for _, p in theme_calls] == [("OCR local", "ocr-local", "Sujet récurrent.")]
+    assert [p for sql, p in conn.calls if sql.startswith("DELETE FROM theme_sources")] == [("s1",)]
     assert "ON CONFLICT (slug) DO UPDATE" in theme_calls[0][0] and "btrim(themes.summary)" in theme_calls[0][0]
-    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_sources")] == [("th-1", "s1"), ("th-1", "s1")]
+    assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_sources")] == [("th-1", "s1")]
     assert [p for sql, p in conn.calls if sql.startswith("INSERT INTO theme_entities")] == [("th-1", "ent-1")]
 
 
