@@ -1,6 +1,6 @@
 import pytest
 
-from search import rrf, tokens
+from search import _scope, rrf, tokens
 
 
 def test_tokens_fold_accents_drop_stopwords_and_dupes():
@@ -35,3 +35,10 @@ def test_rrf_empty_and_single():
 def test_rrf_agreement_beats_single_top_rank():
     out = rrf({"vec": ["solo", "both"], "fts": ["both"]})
     assert out[0][0] == "both"
+
+
+def test_scope_levels_filter_is_appended_after_project():
+    sql, args = _scope("p1", ["public"])
+    assert args == ["p1", "p1", ["public"]] and sql.endswith("s.sensitivity::text = ANY(%s)")
+    assert _scope(None) == ("", [])
+    assert _scope(None, ["public", "private"])[1] == [["public", "private"]]

@@ -42,18 +42,23 @@ def rrf(rankings: dict[str, list[str]], k: int = RRF_K) -> list[tuple[str, float
     return sorted(((i, s, hit[i]) for i, s in score.items()), key=lambda t: -t[1])
 
 
-def _scope(project_id: str | None) -> tuple[str, list]:
-    if not project_id:
-        return "", []
-    return (" AND (s.project_id = %s OR s.id IN (SELECT source_id FROM project_sources WHERE project_id = %s))",
-            [project_id, project_id])
+def _scope(project_id: str | None, levels: list[str] | None = None) -> tuple[str, list]:
+    sql, args = "", []
+    if project_id:
+        sql += " AND (s.project_id = %s OR s.id IN (SELECT source_id FROM project_sources WHERE project_id = %s))"
+        args += [project_id, project_id]
+    if levels:  # agent API: filter before ranking, so private sources cannot crowd out public ones
+        sql += " AND s.sensitivity::text = ANY(%s)"
+        args.append(levels)
+    return sql, args
 
 
-def hybrid_search(conn, query: str, project_id: str | None = None, limit: int = 10) -> list[dict]:
+def hybrid_search(conn, query: str, project_id: str | None = None, limit: int = 10,
+                  levels: list[str] | None = None) -> list[dict]:
     query = query.strip()[:1000]
     if not query:
         return []
-    scope, sargs = _scope(project_id)
+    scope, sargs = _scope(project_id, levels)
     rankings: dict[str, list[str]] = {}
 
     qvec = None

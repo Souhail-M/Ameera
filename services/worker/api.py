@@ -76,11 +76,14 @@ class Handler(BaseHTTPRequestHandler):
         q, pid = b.get("query"), b.get("project_id")
         if not isinstance(q, str) or not q.strip() or (pid is not None and not (isinstance(pid, str) and UUID.match(pid))):
             return self._send(400, {"error": "paramètres invalides"})
+        levels = b.get("levels")
+        if levels is not None and not (isinstance(levels, list) and levels and all(x in ("public", "private") for x in levels)):
+            return self._send(400, {"error": "paramètres invalides"})
         limit = b.get("limit", 10)
         limit = limit if isinstance(limit, int) and 1 <= limit <= 30 else 10
         t0 = time.monotonic()
         with psycopg.connect(DATABASE_URL, row_factory=dict_row) as conn:
-            results = hybrid_search(conn, q, pid, limit)
+            results = hybrid_search(conn, q, pid, limit, levels)
         self._send(200, {"results": results, "took_ms": int((time.monotonic() - t0) * 1000)})
 
     def _chat(self, b: dict) -> None:

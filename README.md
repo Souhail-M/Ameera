@@ -121,3 +121,14 @@ cd services/worker && uv venv && uv pip install -r pyproject.toml && python ssrf
 - Fetch d'URL protégé contre le SSRF (IP privées, redirections, DNS rebinding).
 - Tout ce qui sort de la machine (backups, export) est chiffré avec `age`.
 - Aucun contenu brut ni secret dans les logs.
+
+## Agent API and Claude Code hook
+
+Set `AGENT_API_TOKEN` (32+ characters) to enable `POST /api/agent/search` (rules in `docs/adr.md`, ADR-022).
+
+To have Claude Code consult AMEERA on each prompt:
+
+1. Copy `tools/claude-hook/ameera-hook.mjs` to `~/.ameera/`.
+2. Create `~/.ameera/config.json`: `{"url": "https://your-ameera", "token": "..."}`.
+3. Add a `UserPromptSubmit` hook in `~/.claude/settings.json` running `node ~/.ameera/ameera-hook.mjs`.
+4. In each folder that should use it, add `.ameera.json`: `{"project": "optional name", "mode": "A"}`.

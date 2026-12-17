@@ -7,6 +7,7 @@ import functools
 import os
 import re
 import threading
+import time
 
 MODEL = os.environ.get("EMBEDDING_MODEL", "google/embeddinggemma-2")
 DIM = int(os.environ.get("EMBEDDING_DIM", "768"))
@@ -54,11 +55,15 @@ _LOCK = threading.Lock()  # the job loop and the HTTP thread (query embedding) s
 
 
 def embed_texts(texts: list[str], prompt_name: str = "document") -> list[list[float]]:
-    with _LOCK:
-        vecs = _model().encode(texts, prompt_name=prompt_name, normalize_embeddings=True, batch_size=4)
-    if vecs.shape[1] != DIM or not bool((vecs == vecs).all()):  # NaN guard (dtype regressions)
-        raise RuntimeError(f"Embeddings invalides : dims={vecs.shape[1]}, NaN={not bool((vecs == vecs).all())}")
-    return vecs.tolist()
+    out: list[list[float]] = []
+    for i in range(0, len(texts), 4):
+        with _LOCK:  # per batch: a search must not wait for a whole 200-chunk document
+            vecs = _model().encode(texts[i:i + 4], prompt_name=prompt_name, normalize_embeddings=True, batch_size=4)
+        if vecs.shape[1] != DIM or not bool((vecs == vecs).all()):  # NaN guard (dtype regressions)
+            raise RuntimeError(f"Embeddings invalides : dims={vecs.shape[1]}, NaN={not bool((vecs == vecs).all())}")
+        out.extend(vecs.tolist())
+        time.sleep(0.01)  # CPython locks are not fair: give a waiting query its turn
+    return out
 
 
 def embed_query(text: str) -> list[float]:
