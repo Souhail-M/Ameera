@@ -1,6 +1,6 @@
 "use client";
 
-import { Inbox, Library, LogOut, MessageCircle, Settings, Sparkles } from "lucide-react";
+import { ClipboardCheck, Inbox, Library, LogOut, MessageCircle, Settings, Sparkles } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -13,6 +13,7 @@ const SPACES = [
   { href: "/library", label: "Library", icon: Library },
   { href: "/chat", label: "Chat", icon: MessageCircle },
   { href: "/skills", label: "Skills", icon: Sparkles },
+  { href: "/audits", label: "Audits", icon: ClipboardCheck },
   { href: "/settings", label: "Réglages", icon: Settings },
 ];
 

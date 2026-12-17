@@ -132,3 +132,12 @@ To have Claude Code consult AMEERA on each prompt:
 2. Create `~/.ameera/config.json`: `{"url": "https://your-ameera", "token": "..."}`.
 3. Add a `UserPromptSubmit` hook in `~/.claude/settings.json` running `node ~/.ameera/ameera-hook.mjs`.
 4. In each folder that should use it, add `.ameera.json`: `{"project": "optional name", "mode": "A"}`.
+
+## Session audits
+
+`tools/session-audit` reviews coding-agent sessions with the local model and shows them in the **Audits** panel.
+
+1. On your machine: `python digest.py out.json --projects katabai,halaqat --per-project 10`. It reads OpenCode sessions read-only, redacts secrets, and prints counts only.
+2. Copy `out.json` and `analyse.py` into the worker container, then run `python analyse.py out.json "label"`.
+
+Advice is kept only when it quotes an AMEERA source verbatim. Audit data is never searched, chatted over or returned by the agent API.
