@@ -1,4 +1,4 @@
-from analyse import grounded, sentences
+from analyse import clean, diagnose, grounded, paraphrase, sentences
 from digest import clip, redact
 
 SECRETS = [
@@ -24,19 +24,59 @@ def test_redaction_happens_before_truncation_and_keeps_prose():
     assert redact(prose) == prose
 
 
-def test_advice_must_point_at_a_sentence_of_its_source():
+PROBLEMS = [{"code": "edit_rate"}, {"code": "boucle"}]
+
+
+def test_advice_must_point_at_a_problem_and_a_sentence_of_its_source():
     sources = [{"id": "s1", "title": "A", "url": None, "sentences": ["Use container queries for layouts.", "Prefer native dialogs."]}]
-    ok = {"source": 1, "phrase": 2, "type": "skill", "conseil": "Utilise <dialog>."}
-    bad = [{**ok, "source": 2}, {**ok, "phrase": 3}, {**ok, "phrase": 0}, {**ok, "phrase": "2"}, {**ok, "conseil": "  "}, "x", None]
-    out = grounded([*bad, ok, ok], sources)
-    assert [(c["advice"], c["type"], c["quote"], c["source_id"]) for c in out] == [
-        ("Utilise <dialog>.", "skill", "Prefer native dialogs.", "s1")]
-    assert grounded([{**ok, "type": "bogus"}], sources)[0]["type"] == "pratique"
-    assert grounded("nope", sources) == []
+    ok = {"probleme": 1, "source": 1, "phrase": 2, "type": "skill", "quoi": "Installe la skill dialog-ui dans ton agent.",
+          "pourquoi": "Elle impose une relecture avant chaque modification.", "gain": "Moins de modifications ratées."}
+    bad = [{**ok, "source": 2}, {**ok, "phrase": 3}, {**ok, "phrase": 0}, {**ok, "phrase": "2"}, {**ok, "probleme": 3},
+           {**ok, "probleme": True}, {**ok, "quoi": "  "}, {**ok, "pourquoi": ""}, "x", None]
+    out = grounded([*bad, ok, ok], sources, PROBLEMS)
+    assert [(c["problem"], c["type"], c["what"], c["quote"], c["source_id"]) for c in out] == [
+        ("edit_rate", "skill", ok["quoi"], "Prefer native dialogs.", "s1")]
+    assert grounded([{**ok, "type": "bogus"}], sources, PROBLEMS)[0]["type"] == "pratique"
+    assert len(grounded([ok, {**ok, "probleme": 2}], sources, PROBLEMS)) == 2
+    assert grounded("nope", sources, PROBLEMS) == []
+
+
+def test_paraphrase_of_the_source_is_rejected():
+    quote = "Prefer native dialogs over custom modal libraries for accessibility."
+    assert paraphrase("Prefer native dialogs over modal libraries", quote)
+    assert not paraphrase("Relis le fichier avant de le modifier : le texte avait changé.", quote)
+    sources = [{"id": "s1", "title": "A", "url": None, "sentences": [quote]}]
+    c = {"probleme": 1, "source": 1, "phrase": 1, "type": "outil", "quoi": "Prefer native dialogs, custom modal libraries",
+         "pourquoi": "x", "gain": ""}
+    assert grounded([c], sources, PROBLEMS) == []
+
+
+def _digest(**m):
+    return {"metrics": {"appels_outils": 0, "erreurs_outils": 0, **m}}
+
+
+def test_diagnose_only_reports_what_the_numbers_prove():
+    assert diagnose(_digest(appels_outils=40, erreurs_outils=1)) == []
+    d = _digest(appels_outils=400, erreurs_outils=10, sous_agents=0, messages_de_correction=3,
+                exemples_de_correction=["non pas comme ça"], appels_identiques_repetes=12,
+                erreurs_par_type={"edit_introuvable": 4, "fichier_non_lu": 1, "build_ou_tests": 2})
+    found = diagnose(d)
+    assert [p["code"] for p in found] == ["corrections", "boucle", "edit_rate"]  # severity order, top 3
+    assert "« non pas comme ça »" in found[0]["preuve"] and "5 modifications" in found[2]["preuve"]
+    assert all(p["origine"] == "mesure" and p["pourquoi"] and p["requete"] for p in found)
+    assert [p["code"] for p in diagnose(_digest(appels_outils=50, erreurs_outils=9, erreurs_par_type={"delai": 9}))] == ["outils_en_echec"]
+    assert [p["code"] for p in diagnose(_digest(fichier_le_plus_retouche="page.tsx (7 fois)"))] == ["fichier_chaud"]
 
 
 def test_sentences_split_markdown_and_respect_budget():
     text = "# Titre court\n- **Licence** : [MIT](https://x) pour tout le projet. Deuxième phrase assez longue ici !\n| ok |"
     assert sentences(text) == ["Licence : MIT pour tout le projet.", "Deuxième phrase assez longue ici !"]
-    assert len(sentences("Une phrase de plus de vingt-cinq caractères. " * 40)) == 8
-    assert sum(map(len, sentences("x" * 30 + ". " + "y" * 690 + "."))) <= 700
+    assert len(sentences("Une phrase de plus de vingt-cinq caractères. " * 40)) == 6
+    assert sum(map(len, sentences("x" * 30 + ". " + "y" * 690 + "."))) <= 600
+
+
+def test_clean_removes_prompt_pointers():
+    assert clean("Utiliser repomix (source n=3, [4] Bash(git push)) pour lire") == "Utiliser repomix pour lire"
+    assert clean("Utiliser un agent dédié (source n=3, [4] Bash(git push --force) / [2] Bash(x) ;") == "Utiliser un agent dédié"
+    assert clean("Réduit les corrections (P1) en fixant [2] le résultat.") == "Réduit les corrections en fixant le résultat."
+    assert clean("Source n=5 VoltAgent liste les agents.") == "VoltAgent liste les agents."

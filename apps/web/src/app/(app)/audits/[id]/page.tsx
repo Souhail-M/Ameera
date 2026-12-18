@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronDown, Quote } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ADVICE_TYPES, adviceBySource, pct, totals, type AdviceType, type AuditSession } from "@/lib/audit";
+import { ADVICE_TYPES, pct, recurringProblems, totals, type Advice, type AdviceType, type AuditSession } from "@/lib/audit";
 import { UUID } from "@/lib/chat";
 import { db } from "@/lib/db";
 import { cn } from "@/lib/utils";
@@ -37,6 +37,34 @@ function SourceLink({ id, title }: { id: string; title: string }) {
   );
 }
 
+function AdviceItem({ a, from }: { a: Advice; from?: { id: string; title: string } }) {
+  return (
+    <li className="space-y-1">
+      <p>
+        <span className="mr-1.5 inline-flex h-5 items-center rounded-full bg-secondary px-2 text-[11px] text-secondary-foreground">
+          {TYPE_LABEL[a.type] ?? a.type}
+        </span>
+        <span className="font-medium">{a.what}</span>
+      </p>
+      <p><span className="text-muted-foreground">Pourquoi : </span>{a.why}</p>
+      {a.gain && <p><span className="text-muted-foreground">Ce que ça aurait amélioré : </span>{a.gain}</p>}
+      <p className="flex gap-1.5 text-xs text-muted-foreground">
+        <Quote className="mt-0.5 size-3 shrink-0" aria-hidden />
+        <span>
+          « {a.quote} », <SourceLink id={a.source_id} title={a.source_title} />
+          {from && (
+            <>
+              {" "}· <a href={`#s-${from.id}`} className="hover:underline">{from.title}</a>
+            </>
+          )}
+        </span>
+      </p>
+    </li>
+  );
+}
+
+const NOTHING = "Rien dans ta base ne répond à ce problème : une ressource à capturer.";
+
 export default async function AuditPage({
   params,
   searchParams,
@@ -49,7 +77,7 @@ export default async function AuditPage({
   const [runRes, sessRes] = await Promise.all([
     db.query<Run>("SELECT id, label, model, status, created_at, habits FROM audit_runs WHERE id = $1", [id]),
     db.query<AuditSession>(
-      `SELECT id, project, session_date::text AS session_date, title, metrics, objective, outcome, difficulties, advice
+      `SELECT id, project, session_date::text AS session_date, title, metrics, objective, approach, outcome, problems, advice
          FROM audit_sessions WHERE run_id = $1 ORDER BY project, session_date DESC NULLS LAST`,
       [id],
     ),
@@ -63,6 +91,7 @@ export default async function AuditPage({
   const sessions = scope ? all.filter((s) => s.project === scope) : all;
   const t = totals(sessions);
   const habits = run.habits?.[scope ?? (projects.length > 1 ? "_global" : projects[0])] ?? [];
+  const recurring = recurringProblems(sessions);
 
   return (
     <div className="space-y-8">
@@ -150,54 +179,52 @@ export default async function AuditPage({
           <ul className="list-disc space-y-1 rounded-2xl bg-card py-4 pr-4 pl-9 text-sm">
             {habits.map((h) => <li key={h}>{h}</li>)}
           </ul>
-          <p className="text-xs text-muted-foreground">Synthèse du modèle local à partir des difficultés relevées : à vérifier.</p>
+          <p className="text-xs text-muted-foreground">Synthèse du modèle local à partir des problèmes relevés : à vérifier.</p>
         </section>
       )}
 
-      <section aria-labelledby="advice" className="space-y-3">
-        <h2 id="advice" className="text-lg font-semibold tracking-tight">Conseils</h2>
+      <section aria-labelledby="problems" className="space-y-3">
+        <h2 id="problems" className="text-lg font-semibold tracking-tight">Ce qui n&apos;a pas marché</h2>
         <p className="text-sm text-muted-foreground">
-          Chaque conseil cite mot pour mot une source de ta base. Vérifie que la citation le justifie vraiment.
+          Problèmes mesurés dans tes sessions (chiffres calculés, pas devinés), puis ce que tu aurais dû mettre en place selon ta base.
         </p>
-        <div className="grid gap-3 lg:grid-cols-2">
-          {ADVICE_TYPES.map(({ key, label, hint }) => {
-            const groups = adviceBySource(sessions, key);
-            return (
-              <div key={key} className="space-y-3 rounded-3xl bg-card p-5">
+        {recurring.length === 0 ? (
+          <p className="text-sm text-muted-foreground italic">Aucun problème mesuré.</p>
+        ) : (
+          <ul className="space-y-3">
+            {recurring.map((p) => (
+              <li key={p.code} className="space-y-3 rounded-3xl bg-card p-5 text-sm">
                 <div>
-                  <h3 className="font-semibold tracking-tight">{label}</h3>
-                  <p className="text-xs text-muted-foreground">{hint}</p>
+                  <h3 className="font-semibold tracking-tight">
+                    {p.titre}{" "}
+                    <span className="tabular text-xs font-normal text-muted-foreground">
+                      · {p.sessions.length} session{p.sessions.length > 1 ? "s" : ""}
+                    </span>
+                  </h3>
+                  <p className="text-muted-foreground">{p.pourquoi}</p>
                 </div>
-                {groups.length === 0 ? (
-                  <p className="text-sm text-muted-foreground italic">Rien dans ta base pour l&apos;instant.</p>
+                <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+                  {p.sessions.slice(0, 4).map((x) => (
+                    <li key={x.id}>
+                      <a href={`#s-${x.id}`} className="hover:underline">{x.title}</a> : {x.preuve}
+                    </li>
+                  ))}
+                  {p.sessions.length > 4 && <li>et {p.sessions.length - 4} autres</li>}
+                </ul>
+                {p.advice.length === 0 ? (
+                  <p className="text-muted-foreground italic">{NOTHING}</p>
                 ) : (
-                  <ul className="space-y-4">
-                    {groups.map((g) => (
-                      <li key={g.source_id} className="space-y-1.5 text-sm">
-                        <p>
-                          <SourceLink id={g.source_id} title={g.source_title} />{" "}
-                          <span className="tabular text-xs text-muted-foreground">
-                            · {g.items.length} session{g.items.length > 1 ? "s" : ""}
-                          </span>
-                        </p>
-                        <ul className="space-y-1.5">
-                          {g.items.map((i) => (
-                            <li key={i.advice} className="text-pretty">
-                              {i.advice}{" "}
-                              <a href={`#s-${i.session_id}`} className="text-xs text-muted-foreground hover:underline">
-                                ({i.session_title})
-                              </a>
-                            </li>
-                          ))}
-                        </ul>
-                      </li>
-                    ))}
-                  </ul>
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ce que tu aurais dû mettre en place</p>
+                    <ul className="space-y-3">
+                      {p.advice.map((a) => <AdviceItem key={a.source_id} a={a} from={{ id: a.session_id, title: a.session_title }} />)}
+                    </ul>
+                  </div>
                 )}
-              </div>
-            );
-          })}
-        </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section aria-labelledby="sessions" className="space-y-3">
@@ -221,48 +248,42 @@ export default async function AuditPage({
                     </span>
                     <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" aria-hidden />
                   </summary>
-                  <div className="space-y-4 border-t border-border/60 px-4 py-4 text-sm">
-                    {s.objective && (
-                      <p>
-                        <span className="text-muted-foreground">Objectif : </span>
-                        {s.objective}
+                  <div className="space-y-5 border-t border-border/60 px-4 py-4 text-sm">
+                    <div className="space-y-1">
+                      <h3 className="font-semibold">Ce que tu as fait</h3>
+                      {s.objective && <p><span className="text-muted-foreground">Objectif : </span>{s.objective}</p>}
+                      {s.approach && <p><span className="text-muted-foreground">Démarche : </span>{s.approach}</p>}
+                      <p className="tabular text-xs text-muted-foreground">
+                        {m.minutes ?? 0} min · {m.messages_de_correction ?? 0} corrections · {m.appels_identiques_repetes ?? 0} appels répétés ·{" "}
+                        {m.sous_agents ?? 0} sous-agents · {m.fichiers_modifies ?? 0} fichiers modifiés
+                        {m.fichier_le_plus_retouche ? `, le plus retouché : ${m.fichier_le_plus_retouche}` : ""}
                       </p>
-                    )}
-                    <p className="tabular text-xs text-muted-foreground">
-                      {m.minutes ?? 0} min du premier au dernier message · {m.messages_de_correction ?? 0} corrections ·{" "}
-                      {m.appels_identiques_repetes ?? 0} appels répétés · {m.sous_agents ?? 0} sous-agents · {m.fichiers_modifies ?? 0} fichiers
-                      modifiés{m.fichier_le_plus_retouche ? `, le plus retouché : ${m.fichier_le_plus_retouche}` : ""}
-                    </p>
-                    {s.difficulties.length > 0 && (
-                      <div>
-                        <p className="text-muted-foreground">Difficultés (modèle) :</p>
-                        <ul className="mt-1 list-disc space-y-0.5 pl-5">
-                          {s.difficulties.map((d) => <li key={d}>{d}</li>)}
-                        </ul>
-                      </div>
-                    )}
-                    {s.advice.length === 0 ? (
-                      <p className="text-muted-foreground italic">Aucun conseil justifié par une source de ta base.</p>
-                    ) : (
-                      <ul className="space-y-3">
-                        {s.advice.map((a) => (
-                          <li key={a.source_id + a.advice} className="space-y-1">
-                            <p>
-                              <span className="mr-1.5 inline-flex h-5 items-center rounded-full bg-secondary px-2 text-[11px] text-secondary-foreground">
-                                {TYPE_LABEL[a.type] ?? a.type}
-                              </span>
-                              {a.advice}
+                    </div>
+                    <div className="space-y-3">
+                      <h3 className="font-semibold">Ce qui n&apos;a pas marché</h3>
+                      {(s.problems ?? []).length === 0 && <p className="text-muted-foreground italic">Rien de mesurable.</p>}
+                      {(s.problems ?? []).map((p) => {
+                        const advice = s.advice.filter((a) => a.problem === p.code);
+                        return (
+                          <div key={p.code} className="space-y-2 rounded-2xl bg-background/60 p-3">
+                            <p className="font-medium">
+                              {p.titre}
+                              {p.origine === "modele" && <span className="ml-1.5 text-xs font-normal text-muted-foreground">(relevé par le modèle, à vérifier)</span>}
                             </p>
-                            <p className="flex gap-1.5 text-xs text-muted-foreground">
-                              <Quote className="mt-0.5 size-3 shrink-0" aria-hidden />
-                              <span>
-                                « {a.quote} », <SourceLink id={a.source_id} title={a.source_title} />
-                              </span>
-                            </p>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                            <p className="text-xs text-muted-foreground">Preuve : {p.preuve}</p>
+                            {p.pourquoi && <p className="text-muted-foreground">{p.pourquoi}</p>}
+                            {advice.length === 0 ? (
+                              <p className="text-muted-foreground italic">{NOTHING}</p>
+                            ) : (
+                              <div className="space-y-2 pt-1">
+                                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ce que tu aurais dû mettre en place</p>
+                                <ul className="space-y-3">{advice.map((a) => <AdviceItem key={a.source_id} a={a} />)}</ul>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </details>
               </li>

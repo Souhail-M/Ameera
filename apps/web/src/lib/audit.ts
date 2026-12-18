@@ -1,9 +1,15 @@
 /** Session audits (tools/session-audit): pure aggregation for the Audits panel. No app imports. */
 
 export type AdviceType = "agent" | "skill" | "outil" | "pratique";
+/** A problem the code measured (origine "mesure") or the local model noticed in the user's messages ("modele"). */
+export type Problem = { code: string; titre: string; preuve: string; pourquoi: string; origine: "mesure" | "modele" };
+/** What the user should have set up for one problem, justified by a sentence of an AMEERA source. */
 export type Advice = {
+  problem: string;
   type: AdviceType;
-  advice: string;
+  what: string;
+  why: string;
+  gain: string;
   quote: string;
   source_id: string;
   source_title: string;
@@ -16,6 +22,7 @@ export type Metrics = Partial<{
   appels_outils: number;
   erreurs_outils: number;
   outils_en_echec: Record<string, number>;
+  erreurs_par_type: Record<string, number>;
   appels_identiques_repetes: number;
   fichiers_modifies: number;
   fichier_le_plus_retouche: string;
@@ -28,16 +35,17 @@ export type AuditSession = {
   title: string;
   metrics: Metrics;
   objective: string | null;
+  approach: string | null;
   outcome: string | null;
-  difficulties: string[];
+  problems: Problem[];
   advice: Advice[];
 };
 
-export const ADVICE_TYPES: { key: AdviceType; label: string; hint: string }[] = [
-  { key: "agent", label: "Agents et sous-agents", hint: "À déléguer ou à lancer en parallèle" },
-  { key: "skill", label: "Skills", hint: "À installer dans ton agent" },
-  { key: "outil", label: "Outils", hint: "Bibliothèques, CLI, services" },
-  { key: "pratique", label: "Bonnes pratiques", hint: "Ce que tu aurais pu mettre en place" },
+export const ADVICE_TYPES: { key: AdviceType; label: string }[] = [
+  { key: "agent", label: "Agent" },
+  { key: "skill", label: "Skill" },
+  { key: "outil", label: "Outil" },
+  { key: "pratique", label: "Pratique" },
 ];
 
 export const pct = (part: number, whole: number) => (whole ? Math.round((100 * part) / whole) : 0);
@@ -63,23 +71,27 @@ export function totals(sessions: AuditSession[]) {
   return { ...t, topFailing, outcomes };
 }
 
-export type AdviceGroup = {
-  source_id: string;
-  source_title: string;
-  source_url: string | null;
-  items: { advice: string; quote: string; session_id: string; session_title: string }[];
+export type RecurringProblem = {
+  code: string;
+  titre: string;
+  pourquoi: string;
+  sessions: { id: string; title: string; preuve: string }[];
+  advice: (Advice & { session_id: string; session_title: string })[];
 };
 
-/** Advice of one type, grouped by the AMEERA source that justifies it, most cited first. */
-export function adviceBySource(sessions: AuditSession[], type: AdviceType): AdviceGroup[] {
-  const groups = new Map<string, AdviceGroup>();
+/** Measured problems across sessions, most frequent first, each with the distinct advice (one per source) given for it. */
+export function recurringProblems(sessions: AuditSession[]): RecurringProblem[] {
+  const out = new Map<string, RecurringProblem>();
   for (const s of sessions) {
-    for (const a of s.advice) {
-      if (a.type !== type) continue;
-      const g = groups.get(a.source_id) ?? { source_id: a.source_id, source_title: a.source_title, source_url: a.source_url, items: [] };
-      if (!g.items.some((i) => i.advice === a.advice)) g.items.push({ advice: a.advice, quote: a.quote, session_id: s.id, session_title: s.title });
-      groups.set(a.source_id, g);
+    for (const p of s.problems ?? []) {
+      if (p.origine !== "mesure") continue;
+      const r = out.get(p.code) ?? { code: p.code, titre: p.titre, pourquoi: p.pourquoi, sessions: [], advice: [] };
+      r.sessions.push({ id: s.id, title: s.title, preuve: p.preuve });
+      for (const a of s.advice) {
+        if (a.problem === p.code && !r.advice.some((x) => x.source_id === a.source_id)) r.advice.push({ ...a, session_id: s.id, session_title: s.title });
+      }
+      out.set(p.code, r);
     }
   }
-  return [...groups.values()].sort((a, b) => b.items.length - a.items.length);
+  return [...out.values()].sort((a, b) => b.sessions.length - a.sessions.length);
 }

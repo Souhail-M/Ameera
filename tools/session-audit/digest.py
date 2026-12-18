@@ -26,6 +26,22 @@ CORRECTION = re.compile(r"(?i)\b(non\b|pas ça|pas ca\b|toujours pas|marche pas|
                         r"encore|wrong|still|not working|doesn'?t work|fix|broken|cass[ée])")
 
 
+# Error families, counted on every failed tool call (not only the 6 kept as examples).
+ERROR_KINDS = [
+    ("edit_introuvable", re.compile(r"(?i)old_?string|not found in (the )?(file|content)|no match|could not find .*to replace|must match exactly|found \d+ matches")),
+    ("fichier_non_lu", re.compile(r"(?i)read (the )?file (first|before)|has been modified since|must read")),
+    ("fichier_absent", re.compile(r"(?i)enoent|no such file|file not found|does not exist|cannot find (module|path)")),
+    ("build_ou_tests", re.compile(r"(?i)exit code [1-9]|npm err|error ts\d+|failed to compile|tests? failed|failing|traceback|syntaxerror|typeerror")),
+    ("permission", re.compile(r"(?i)permission|denied|not allowed|rejected|eacces")),
+    ("delai", re.compile(r"(?i)timed? ?out|timeout|deadline")),
+    ("reseau", re.compile(r"(?i)fetch failed|econn|enotfound|status code [45]\d\d|\b(403|404|429|5\d\d)\b")),
+]
+
+
+def error_kind(message: str) -> str:
+    return next((name for name, rx in ERROR_KINDS if rx.search(message)), "autre")
+
+
 def redact(text: str) -> str:
     for pattern, repl in SECRET_PATTERNS:
         text = pattern.sub(repl, text)
@@ -39,7 +55,7 @@ def clip(text: str, n: int) -> str:
 
 def digest(con, session_id: str, title: str) -> dict:
     users, assistant, errors = [], [], []
-    failing, calls, files = collections.Counter(), collections.Counter(), collections.Counter()
+    failing, calls, files, kinds = (collections.Counter() for _ in range(4))
     times, n_tools = [], 0
     for role, created, data in con.execute(
             """SELECT json_extract(m.data,'$.role'), p.time_created, p.data FROM part p
@@ -58,6 +74,7 @@ def digest(con, session_id: str, title: str) -> dict:
             if state.get("status") == "error":
                 failing[part.get("tool")] += 1
                 first = str(state.get("error") or "").strip().splitlines()
+                kinds[error_kind(first[0] if first else "")] += 1
                 if first and len(errors) < 6:
                     errors.append(f"{part.get('tool')}: {clip(first[0], 150)}")
         elif kind == "patch":
@@ -74,9 +91,11 @@ def digest(con, session_id: str, title: str) -> dict:
             "minutes": round((max(times) - min(times)) / 60000) if times else 0,
             "messages_utilisateur": len(users),
             "messages_de_correction": sum(1 for u in users[1:] if CORRECTION.search(u[:300])),
+            "exemples_de_correction": [clip(u, 160) for u in users[1:] if CORRECTION.search(u[:300])][:2],
             "appels_outils": n_tools,
             "erreurs_outils": sum(failing.values()),
             "outils_en_echec": dict(failing.most_common(3)),
+            "erreurs_par_type": dict(kinds),
             "appels_identiques_repetes": sum(n - 1 for n in calls.values() if n >= 3),
             "fichiers_modifies": len(files),
             "fichier_le_plus_retouche": f"{redact(os.path.basename(top_file))} ({top_edits} fois)" if top_edits > 1 else "",
