@@ -1,4 +1,4 @@
-from analyse import clean, diagnose, grounded, paraphrase, sentences
+from analyse import clean, diagnose, grounded, kind, paraphrase, sentences, supports
 from digest import clip, redact
 
 SECRETS = [
@@ -28,14 +28,14 @@ PROBLEMS = [{"code": "edit_rate"}, {"code": "boucle"}]
 
 
 def test_advice_must_point_at_a_problem_and_a_sentence_of_its_source():
-    sources = [{"id": "s1", "title": "A", "url": None, "sentences": ["Use container queries for layouts.", "Prefer native dialogs."]}]
+    sources = [{"id": "s1", "title": "A", "url": None, "sentences": ["Use container queries for layouts.", "Install the dialog-ui skill."]}]
     ok = {"probleme": 1, "source": 1, "phrase": 2, "type": "skill", "quoi": "Installe la skill dialog-ui dans ton agent.",
           "pourquoi": "Elle impose une relecture avant chaque modification.", "gain": "Moins de modifications ratées."}
     bad = [{**ok, "source": 2}, {**ok, "phrase": 3}, {**ok, "phrase": 0}, {**ok, "phrase": "2"}, {**ok, "probleme": 3},
            {**ok, "probleme": True}, {**ok, "quoi": "  "}, {**ok, "pourquoi": ""}, "x", None]
     out = grounded([*bad, ok, ok], sources, PROBLEMS)
     assert [(c["problem"], c["type"], c["what"], c["quote"], c["source_id"]) for c in out] == [
-        ("edit_rate", "skill", ok["quoi"], "Prefer native dialogs.", "s1")]
+        ("edit_rate", "skill", ok["quoi"], "Install the dialog-ui skill.", "s1")]
     assert grounded([{**ok, "type": "bogus"}], sources, PROBLEMS)[0]["type"] == "pratique"
     assert len(grounded([ok, {**ok, "probleme": 2}], sources, PROBLEMS)) == 2
     assert grounded("nope", sources, PROBLEMS) == []
@@ -80,3 +80,32 @@ def test_clean_removes_prompt_pointers():
     assert clean("Utiliser un agent dédié (source n=3, [4] Bash(git push --force) / [2] Bash(x) ;") == "Utiliser un agent dédié"
     assert clean("Réduit les corrections (P1) en fixant [2] le résultat.") == "Réduit les corrections en fixant le résultat."
     assert clean("Source n=5 VoltAgent liste les agents.") == "VoltAgent liste les agents."
+
+
+LOOP = {"id": "loop", "title": 'akari on X: "Harness, Loop and Graph"', "url": "https://x.com/a/status/1",
+        "sentences": ["L0 AGENT LOOP: tool -> result -> model, in seconds.", "Climb only when the level below is solid."]}
+MARKITDOWN = {"id": "md", "title": "microsoft/markitdown", "url": "https://github.com/microsoft/markitdown",
+              "sentences": ["MarkItDown converts office documents to Markdown."]}
+
+
+def _advice(what, source=1, **kw):
+    return {"probleme": 1, "source": source, "phrase": 1, "type": "skill", "quoi": what, "pourquoi": "Parce que.", "gain": "", **kw}
+
+
+def test_advice_goes_to_the_source_that_contains_what_it_names():
+    real = _advice("Utiliser le skill 'L0 AGENT LOOP' pour structurer les appels d'outils.")  # pilot v2 cited markitdown for this
+    out = grounded([real], [MARKITDOWN, LOOP], PROBLEMS)
+    assert [(c["source_id"], c["quote"], c["type"]) for c in out] == [("loop", LOOP["sentences"][0], "pratique")]
+    assert grounded([real], [MARKITDOWN], PROBLEMS) == []
+    assert grounded([_advice("Utiliser un agent pour mieux organiser le code.", 2)], [MARKITDOWN, LOOP], PROBLEMS) == []
+
+
+def test_repository_is_recognised_by_its_name():
+    assert supports("Installer markitdown pour lire les PDF.", MARKITDOWN) == ["markitdown"]
+    assert grounded([_advice("Installer markitdown pour lire les PDF.", type="outil")], [MARKITDOWN], PROBLEMS)[0]["type"] == "outil"
+    assert kind("outil", "x", LOOP) == "pratique" and kind("agent", LOOP["sentences"][0], LOOP) == "agent"
+
+
+def test_changelog_lines_are_never_quoted():
+    assert sentences("fix(outlook): read .msg string properties by @gdols in https://github.com/microsoft/markitdown/pull/2295") == []
+    assert sentences("* feat: add a new converter for the notebooks") == []

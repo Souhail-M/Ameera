@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, Quote } from "lucide-react";
+import { ArrowLeft, ChevronDown, ExternalLink, Quote } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ADVICE_TYPES, pct, recurringProblems, totals, type Advice, type AdviceType, type AuditSession } from "@/lib/audit";
@@ -48,6 +48,14 @@ function AdviceItem({ a, from }: { a: Advice; from?: { id: string; title: string
       </p>
       <p><span className="text-muted-foreground">Pourquoi : </span>{a.why}</p>
       {a.gain && <p><span className="text-muted-foreground">Ce que ça aurait amélioré : </span>{a.gain}</p>}
+      {a.source_url && (
+        <p>
+          <a href={a.source_url} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1.5 font-medium text-brand underline-offset-4 hover:underline">
+            <ExternalLink className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">{a.source_url.replace(/^https?:\/\/(www\.)?/, "")}</span>
+          </a>
+        </p>
+      )}
       <p className="flex gap-1.5 text-xs text-muted-foreground">
         <Quote className="mt-0.5 size-3 shrink-0" aria-hidden />
         <span>

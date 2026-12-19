@@ -126,6 +126,10 @@ def _strings(v, n: int) -> list[str]:
     return [x.strip() for x in v if isinstance(x, str) and x.strip()][:n] if isinstance(v, list) else []
 
 
+# Changelog lines, pull requests and badges: never a reason to adopt something.
+JUNK = re.compile(r"^\w+(\([^)]*\))?!?: |/(pull|issues|commit)/|\bby @|shields\.io", re.I)
+
+
 def sentences(text: str, budget: int = 600, n: int = 6) -> list[str]:
     """Readable sentences of a chunk (lines first, then sentence ends), Markdown noise stripped, within budget."""
     out: list[str] = []
@@ -133,7 +137,7 @@ def sentences(text: str, budget: int = 600, n: int = 6) -> list[str]:
         line = re.sub(r"^[\s#>*+|-]+|[*`|]+", " ", line)
         line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
         for s in re.split(r"(?<=[.!?])\s+", " ".join(line.split())):
-            if len(s) >= 25 and budget - len(s) >= 0 and len(out) < n:
+            if len(s) >= 25 and not JUNK.search(s) and budget - len(s) >= 0 and len(out) < n:
                 out.append(s[:200])
                 budget -= len(s)
     return out
@@ -148,6 +152,39 @@ def paraphrase(text: str, quote: str) -> bool:
     """True when the advice is mostly the source sentence reworded (what the user did not want)."""
     w = _words(text)
     return len(w) >= 3 and len(w & _words(quote)) / len(w) >= 0.6
+
+
+# Words every source contains: matching one of them proves nothing.
+GENERIC = set("agent agents skill skills tool tools outil outils code claude llm api ai ia json github repo url cli prompt "
+              "prompts session sessions source sources react typescript python javascript workflow".split())
+
+
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s.lower()).encode("ascii", "ignore").decode()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
+
+
+def _has(text: str, name: str) -> bool:
+    return f" {name} " in f" {_norm(text)} "
+
+
+def supports(what: str, source: dict) -> list[str]:
+    """Names (repo, quoted term, code-like word) that the advice shares with this source's title, link or shown sentences."""
+    quoted = re.findall(r"['\"`«]\s*([^'\"`«»]{3,60}?)\s*['\"`»]", what)
+    codelike = [t for t in re.findall(r"[\w./@-]{3,}", what) if re.search(r"[a-z][A-Z]|[A-Z]{2,}|\w[-_/]\w|\d", t)]
+    title = [p for p in re.split(r"[/:|\"]", source["title"]) if _has(what, _norm(p))]
+    shown = " ".join([source["title"], source["url"] or "", *source["sentences"]])
+    names = {_norm(n) for n in (*quoted, *codelike, *title)}
+    return sorted((n for n in names if len(n) > 2 and n not in GENERIC and _has(shown, n)), key=len, reverse=True)
+
+
+def kind(asked: str, quote: str, source: dict) -> str:
+    """The model calls anything a skill: keep the label only when the source says so (a tool must be a repository)."""
+    said = _norm(f"{source['title']} {quote}").split()
+    proof = {"skill": {"skill", "skills"}, "agent": {"agent", "agents", "subagent", "subagents"}}
+    if asked in proof:
+        return asked if proof[asked] & set(said) else "pratique"
+    return "outil" if asked == "outil" and "github.com/" in (source["url"] or "") else "pratique"
 
 
 def clean(text: str) -> str:
@@ -165,7 +202,9 @@ def clean(text: str) -> str:
 
 
 def grounded(conseils, sources: list[dict], problems: list[dict]) -> list[dict]:
-    """Keep advice tied to a known problem and to an existing sentence of its source, explained and not paraphrased."""
+    """Keep advice tied to a known problem, explained, not paraphrased, and naming something its source really contains.
+
+    The model often gives the wrong source number: the name decides, and advice whose name is in no source is dropped."""
     out, seen = [], set()
     for c in conseils if isinstance(conseils, list) else []:
         if not isinstance(c, dict):
@@ -176,12 +215,18 @@ def grounded(conseils, sources: list[dict], problems: list[dict]) -> list[dict]:
             continue
         if not (1 <= pb <= len(problems) and 1 <= n <= len(sources) and 1 <= k <= len(sources[n - 1]["sentences"])):
             continue
-        quote = sources[n - 1]["sentences"][k - 1]
+        order = [n, *(i for i in range(1, len(sources) + 1) if i != n)]
+        hit = next(((i, names) for i in order if (names := supports(what, sources[i - 1]))), None)
+        if not hit:
+            continue
+        n, lines = hit[0], sources[hit[0] - 1]["sentences"]
+        cited = [lines[k - 1]] if n == order[0] else []
+        quote = next((x for name in hit[1] for x in (*cited, *lines) if _has(x, name)), (cited or lines)[0])
         if len(what) < 15 or not why or paraphrase(what, quote) or (pb, n) in seen:
             continue
         seen.add((pb, n))
         s = sources[n - 1]
-        out.append({"problem": problems[pb - 1]["code"], "type": c.get("type") if c.get("type") in ADVICE_TYPES else "pratique",
+        out.append({"problem": problems[pb - 1]["code"], "type": kind(c.get("type"), quote, s),
                     "what": what[:300], "why": why[:300], "gain": gain[:240], "quote": quote,
                     "source_id": s["id"], "source_title": s["title"], "source_url": s["url"]})
     return out
@@ -234,7 +279,7 @@ def review(d: dict) -> dict:
             "- probleme : le numéro P du problème traité ;\n"
             "- source, phrase : le numéro n de la source et le numéro [k] de la phrase qui le justifie ;\n"
             "- type : agent (agent ou sous-agent), skill, outil, pratique (façon de travailler) ;\n"
-            "- quoi : commence par le NOM de l'outil, de la skill, de l'agent ou de la pratique (souvent le titre de la source), "
+            "- quoi : commence par le NOM de l'outil, de la skill, de l'agent ou de la pratique, écrit exactement comme dans la source, "
             "puis comment l'appliquer à CETTE session ;\n"
             "- pourquoi : en quoi cela règle ce problème précis ;\n"
             "- gain : ce qui aurait concrètement changé (moins de corrections, d'erreurs, de temps…).\n"
