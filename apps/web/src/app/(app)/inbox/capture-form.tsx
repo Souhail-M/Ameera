@@ -9,14 +9,16 @@ import { springs } from "@/components/motion";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { parseList } from "@/lib/list";
 import { cn } from "@/lib/utils";
+import { ListImporter } from "../library/collections/list-importer";
 import { capture } from "./actions";
 
 const MODES = [
   { id: "url", label: "Lien", icon: Link2 },
   { id: "text", label: "Texte", icon: Type },
   { id: "file", label: "Fichier", icon: FileUp },
-  { id: "import", label: "Import", icon: ListPlus },
+  { id: "import", label: "Liste", icon: ListPlus },
 ] as const;
 
 const LEVELS = [
@@ -32,6 +34,16 @@ export function CaptureForm() {
   const [sensitivity, setSensitivity] = useState("private"); // Q1: default private
   const [state, action, pending] = useActionState(capture, null);
   const formRef = useRef<HTMLFormElement>(null);
+  const [pasted, setPasted] = useState("");
+
+  // Several links pasted in the single-link field: that is a list.
+  const catchList = (e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData("text/plain");
+    if (parseList(text).items.length < 2) return;
+    e.preventDefault();
+    setPasted(text);
+    setMode("import");
+  };
 
   useEffect(() => {
     if (!state) return;
@@ -51,7 +63,7 @@ export function CaptureForm() {
       aria-label="Capturer une source"
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segmented items={MODES} value={mode} onChange={(v) => setMode(v as Mode)} layoutId="mode-pill" />
+        <Segmented items={MODES} value={mode} onChange={(v) => { setPasted(""); setMode(v as Mode); }} layoutId="mode-pill" />
         <Segmented items={LEVELS} value={sensitivity} onChange={setSensitivity} layoutId="level-pill" small />
       </div>
 
@@ -65,27 +77,20 @@ export function CaptureForm() {
         >
           {mode === "file" ? (
             <FileDrop sensitivity={sensitivity} />
+          ) : mode === "import" ? (
+            <ListImporter sensitivity={sensitivity} initialText={pasted} />
           ) : (
             <form ref={formRef} action={action} className="flex flex-col gap-3 sm:flex-row sm:items-start">
               <input type="hidden" name="mode" value={mode} />
               <input type="hidden" name="sensitivity" value={sensitivity} />
               {mode === "url" && (
-                <Input name="value" type="url" required placeholder="https://… colle un lien" className="h-11 flex-1 rounded-xl" autoFocus />
+                <Input name="value" type="url" required placeholder="https://… colle un lien, ou une liste entière" onPaste={catchList} className="h-11 flex-1 rounded-xl" autoFocus />
               )}
               {mode === "text" && (
                 <div className="flex flex-1 flex-col gap-2">
                   <Input name="title" placeholder="Titre (optionnel)" className="h-11 rounded-xl" />
                   <Textarea name="value" required rows={4} placeholder="Une note, un extrait, une idée…" className="rounded-xl" />
                 </div>
-              )}
-              {mode === "import" && (
-                <Textarea
-                  name="value"
-                  required
-                  rows={5}
-                  className="flex-1 rounded-xl text-sm"
-                  placeholder="Colle une liste d'URLs, un export de bookmarks HTML ou du Markdown : toutes les URLs seront capturées (200 max)."
-                />
               )}
               <Button type="submit" disabled={pending} className="h-11 min-w-32 px-4">
                 {pending ? <LoaderCircle className="animate-spin" /> : <CornerDownLeft />}

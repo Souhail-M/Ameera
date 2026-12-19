@@ -122,6 +122,12 @@ cd services/worker && uv venv && uv pip install -r pyproject.toml && python ssrf
 - Tout ce qui sort de la machine (backups, export) est chiffré avec `age`.
 - Aucun contenu brut ni secret dans les logs.
 
+## Lists
+
+Paste a post, a Markdown list or a bookmarks export in the Inbox ("Liste", or straight into the link field). Each link is
+picked up with its name, description and section, editable before capture (200 links at most). Links already in the base are
+linked, not duplicated. Lists live in Library > Listes; deleting one, or removing an item, never deletes the sources.
+
 ## Agent API and Claude Code hook
 
 Set `AGENT_API_TOKEN` (32+ characters) to enable `POST /api/agent/search` (rules in `docs/adr.md`, ADR-022).

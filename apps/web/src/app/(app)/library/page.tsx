@@ -1,4 +1,4 @@
-import { ArrowRight, BookOpen, Boxes, ClipboardList, FileText, FolderKanban, Layers, Shield, Tag } from "lucide-react";
+import { ArrowRight, BookOpen, Boxes, ClipboardList, FileText, FolderKanban, Layers, ListChecks, Shield, Tag } from "lucide-react";
 import Link from "next/link";
 import { EmptyState, Stagger, StaggerItem } from "@/components/motion";
 import { parseCriteriaDocument } from "@/lib/criteria";
@@ -17,6 +17,8 @@ type ThemeCard = {
   source_count: number;
   entity_count: number;
 };
+
+type ListCard = { id: string; name: string; item_count: number; sections: string[] };
 
 type ProjectCard = {
   id: string;
@@ -60,7 +62,7 @@ const ENTITY_STATUS: Record<string, { label: string; cls: string }> = {
 };
 
 export default async function LibraryPage() {
-  const [themes, entities, projects, categories] = await Promise.all([
+  const [themes, entities, projects, categories, lists] = await Promise.all([
     db.query<ThemeCard>(
       `SELECT t.id, t.name, t.slug, t.summary,
               (SELECT count(*)::int FROM theme_sources ts WHERE ts.theme_id = t.id) AS source_count,
@@ -130,6 +132,12 @@ export default async function LibraryPage() {
          ) r ON true
         ORDER BY c.name`,
     ),
+    db.query<ListCard>(
+      `SELECT c.id, c.name, count(ci.source_id)::int AS item_count,
+              coalesce(array_agg(DISTINCT ci.section) FILTER (WHERE ci.section <> ''), '{}') AS sections
+         FROM collections c LEFT JOIN collection_items ci ON ci.collection_id = c.id
+        GROUP BY c.id ORDER BY c.updated_at DESC`,
+    ),
   ]);
 
   const themeRows = themes.rows;
@@ -174,6 +182,12 @@ export default async function LibraryPage() {
 
       <nav aria-label="Sections de la Library" className="flex flex-wrap gap-2 text-sm">
         <a
+          href="#listes"
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        >
+          <ListChecks className="size-3.5" aria-hidden /> Listes <span className="tabular text-xs">{lists.rows.length}</span>
+        </a>
+        <a
           href="#themes"
           className="inline-flex h-8 items-center gap-1.5 rounded-full bg-card px-3 text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
@@ -198,6 +212,42 @@ export default async function LibraryPage() {
           <FolderKanban className="size-3.5" aria-hidden /> Projets <span className="tabular text-xs">{projectRows.length}</span>
         </a>
       </nav>
+
+      <section id="listes" aria-labelledby="lists-title" className="scroll-mt-20 space-y-3">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 id="lists-title" className="text-lg font-semibold tracking-tight">Listes</h2>
+          <span className="tabular text-sm text-muted-foreground">
+            {lists.rows.length} liste{lists.rows.length > 1 ? "s" : ""}
+          </span>
+        </div>
+        {lists.rows.length === 0 ? (
+          <EmptyState
+            icon={<ListChecks className="size-6" />}
+            title="Aucune liste pour l'instant"
+            hint="Colle un post ou une liste de liens dans l'Inbox : chaque ressource est rangée par section."
+          />
+        ) : (
+          <Stagger className="grid gap-3 sm:grid-cols-2">
+            {lists.rows.map((l) => (
+              <StaggerItem key={l.id}>
+                <Link
+                  href={`/library/collections/${l.id}`}
+                  className="group flex h-full flex-col gap-2 rounded-3xl bg-card p-5 transition-colors hover:bg-accent/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <h3 className="min-w-0 text-base font-semibold tracking-tight text-pretty">{l.name}</h3>
+                    <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                  </div>
+                  {l.sections.length > 0 && <p className="line-clamp-2 text-sm text-muted-foreground">{l.sections.join(" · ")}</p>}
+                  <span className="tabular mt-auto inline-flex items-center gap-1.5 pt-2 text-xs text-muted-foreground">
+                    <FileText className="size-3.5" aria-hidden /> {l.item_count} ressource{l.item_count > 1 ? "s" : ""}
+                  </span>
+                </Link>
+              </StaggerItem>
+            ))}
+          </Stagger>
+        )}
+      </section>
 
       <section id="themes" aria-labelledby="themes-title" className="scroll-mt-20 space-y-3">
         <div className="flex items-baseline justify-between gap-2">

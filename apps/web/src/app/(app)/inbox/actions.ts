@@ -2,16 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { requireSession } from "@/lib/auth";
-import { captureText, captureUrls, extractUrls, parseSensitivity, retrySource } from "@/lib/sources";
+import { canonicalUrl, captureText, captureUrl, parseSensitivity, retrySource } from "@/lib/sources";
 
 export type CaptureResult = { ok: boolean; message: string } | null;
-
-function summary(r: { created: number; skipped: number; invalid?: number }): CaptureResult {
-  const parts = [`${r.created} ajoutée${r.created > 1 ? "s" : ""}`];
-  if (r.skipped) parts.push(`${r.skipped} déjà présente${r.skipped > 1 ? "s" : ""}`);
-  if (r.invalid) parts.push(`${r.invalid} invalide${r.invalid > 1 ? "s" : ""}`);
-  return { ok: r.created > 0, message: parts.join(" · ") };
-}
 
 export async function capture(_: CaptureResult, form: FormData): Promise<CaptureResult> {
   await requireSession();
@@ -20,16 +13,15 @@ export async function capture(_: CaptureResult, form: FormData): Promise<Capture
   const value = String(form.get("value") ?? "").trim();
   if (!value) return { ok: false, message: "Rien à capturer." };
 
-  let res;
-  if (mode === "url") res = await captureUrls([value], sensitivity);
-  else if (mode === "import") {
-    const urls = extractUrls(value);
-    if (!urls.length) return { ok: false, message: "Aucune URL trouvée (liste, bookmarks HTML ou Markdown)." };
-    res = await captureUrls(urls, sensitivity);
-  } else res = await captureText(value, String(form.get("title") ?? "") || null, sensitivity);
+  let created: boolean;
+  if (mode === "url") {
+    const url = canonicalUrl(value);
+    if (!url) return { ok: false, message: "Lien invalide." };
+    created = (await captureUrl(url, sensitivity)).created;
+  } else created = (await captureText(value, String(form.get("title") ?? "") || null, sensitivity)).created > 0;
 
   revalidatePath("/inbox");
-  return summary(res);
+  return { ok: created, message: created ? "1 ajoutée" : "Déjà présente" };
 }
 
 export async function retry(id: string) {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { PoolClient } from "pg";
 import { db } from "@/lib/db";
 
 export type Sensitivity = "public" | "private" | "secret";
@@ -24,37 +25,29 @@ export function canonicalUrl(raw: string): string | null {
   return u.toString();
 }
 
-export function extractUrls(text: string): string[] {
-  const found = text.match(/https?:\/\/[^\s"'<>()\]]+/g) ?? [];
-  return [...new Set(found.map((u) => u.replace(/[.,;:!?]+$/, "")))].slice(0, 200);
-}
+type Db = Pick<PoolClient, "query">; // the pool, or one transaction's client
 
-async function enqueue(sourceId: string, type: string) {
+async function enqueue(sourceId: string, type: string, c: Db = db) {
   // Q10: fetch-stage key = source_id + type (content hash isn't known yet).
-  await db.query(
+  await c.query(
     "INSERT INTO jobs (type, payload, dedup_key) VALUES ($1, $2, $3) ON CONFLICT (dedup_key) DO NOTHING",
     [type, { source_id: sourceId }, `${sourceId}:${type}`],
   );
 }
 
-export async function captureUrls(urls: string[], sensitivity: Sensitivity) {
-  let created = 0, skipped = 0, invalid = 0;
-  for (const raw of urls) {
-    const url = canonicalUrl(raw);
-    if (!url) { invalid++; continue; }
-    const dup = await db.query(
-      "SELECT 1 FROM sources WHERE (canonical_url = $1 OR url = $1) AND status NOT IN ('failed','rejected') LIMIT 1",
-      [url],
-    );
-    if (dup.rowCount) { skipped++; continue; }
-    const { rows } = await db.query(
-      "INSERT INTO sources (kind, url, canonical_url, sensitivity, channel) VALUES ('url', $1, $1, $2, 'web') RETURNING id",
-      [url, sensitivity],
-    );
-    await enqueue(rows[0].id, "fetch");
-    created++;
-  }
-  return { created, skipped, invalid };
+/** Captures one canonical URL, or returns the live source that already holds it. `title` shows until the page is fetched. */
+export async function captureUrl(url: string, sensitivity: Sensitivity, title: string | null = null, c: Db = db) {
+  const dup = await c.query<{ id: string }>(
+    "SELECT id FROM sources WHERE (canonical_url = $1 OR url = $1) AND status NOT IN ('failed','rejected') LIMIT 1",
+    [url],
+  );
+  if (dup.rows[0]) return { id: dup.rows[0].id, created: false };
+  const { rows } = await c.query<{ id: string }>(
+    "INSERT INTO sources (kind, url, canonical_url, title, sensitivity, channel) VALUES ('url', $1, $1, $2, $3, 'web') RETURNING id",
+    [url, title, sensitivity],
+  );
+  await enqueue(rows[0].id, "fetch", c);
+  return { id: rows[0].id, created: true };
 }
 
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
