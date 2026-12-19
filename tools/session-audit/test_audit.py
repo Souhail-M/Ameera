@@ -1,5 +1,8 @@
 from analyse import clean, diagnose, grounded, kind, paraphrase, sentences, supports
-from digest import clip, redact
+import json
+import sqlite3
+
+from digest import clip, digest, redact
 
 SECRETS = [
     "sk-ant-api03-AbCdEf0123456789xyzXYZ", "AIzaSyD4abcdefghijklmnopqrstu12345", "ghp_abcdefghij0123456789ABCDEF",
@@ -63,7 +66,7 @@ def test_diagnose_only_reports_what_the_numbers_prove():
     found = diagnose(d)
     assert [p["code"] for p in found] == ["corrections", "boucle", "edit_rate"]  # severity order, top 3
     assert "« non pas comme ça »" in found[0]["preuve"] and "5 modifications" in found[2]["preuve"]
-    assert all(p["origine"] == "mesure" and p["pourquoi"] and p["requete"] for p in found)
+    assert all(p["origine"] == "mesure" and p["pourquoi"] and p["action"] and p["requete"] for p in found)
     assert [p["code"] for p in diagnose(_digest(appels_outils=50, erreurs_outils=9, erreurs_par_type={"delai": 9}))] == ["outils_en_echec"]
     assert [p["code"] for p in diagnose(_digest(fichier_le_plus_retouche="page.tsx (7 fois)"))] == ["fichier_chaud"]
 
@@ -109,3 +112,35 @@ def test_repository_is_recognised_by_its_name():
 def test_changelog_lines_are_never_quoted():
     assert sentences("fix(outlook): read .msg string properties by @gdols in https://github.com/microsoft/markitdown/pull/2295") == []
     assert sentences("* feat: add a new converter for the notebooks") == []
+
+
+def test_causes_come_before_symptoms():
+    d = _digest(appels_outils=292, contexte_fixe=350245, compactions=114, lecture_la_plus_repetee="FunnelBar.tsx (97 fois)",
+                appels_identiques_repetes=178, fichier_le_plus_retouche="Dashboard.tsx (11 fois)")
+    found = diagnose(d)
+    assert [p["code"] for p in found] == ["contexte_fixe", "compactions", "fichier_chaud"]  # no separate "boucle"
+    assert "350 245 tokens" in found[0]["preuve"] and "FunnelBar.tsx" in found[1]["preuve"]
+    assert diagnose(_digest(contexte_fixe=60000, compactions=1)) == []
+
+
+def test_digest_counts_useless_repeats_only():
+    con = sqlite3.connect(":memory:")
+    con.executescript("CREATE TABLE message(id, time_created, data); CREATE TABLE part(id, message_id, session_id, time_created, data);")
+    con.execute("INSERT INTO message VALUES ('m', 1, ?)", (json.dumps({"role": "assistant"}),))
+
+    def tool(name, **args):
+        return {"type": "tool", "tool": name, "state": {"status": "completed", "input": args}}
+
+    read, check = tool("read", filePath="/x/A.tsx"), tool("bash", command="pnpm typecheck")
+    parts = [{"type": "step-finish", "tokens": {"input": 1000, "cache": {"read": 300000, "write": 45}}},
+             read, read, read, tool("edit", filePath="/x/A.tsx"), read, check, check, check,
+             {"type": "compaction", "auto": True}, {"type": "compaction", "auto": False},
+             {"type": "step-finish", "tokens": {"input": 5}}]
+    late = [{"type": "step-finish", "tokens": {"input": 58000}}, {"type": "compaction", "auto": True},
+            {"type": "step-finish", "tokens": {"input": 306000}}]  # a heavy MCP server connected after the start
+    con.executemany("INSERT INTO part VALUES (?, 'm', 'late', 1, ?)", [(f"z{i}", json.dumps(p)) for i, p in enumerate(late)])
+    assert digest(con, "late", "t")["metrics"]["contexte_fixe"] == 306000
+    con.executemany("INSERT INTO part VALUES (?, 'm', 's', 1, ?)", [(f"{i:03}", json.dumps(p)) for i, p in enumerate(parts)])
+    m = digest(con, "s", "t")["metrics"]
+    assert (m["appels_identiques_repetes"], m["lecture_la_plus_repetee"]) == (2, "A.tsx (2 fois)")  # rereading after an edit is fine
+    assert (m["compactions"], m["contexte_fixe"]) == (1, 301045)

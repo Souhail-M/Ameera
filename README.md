@@ -146,4 +146,5 @@ To have Claude Code consult AMEERA on each prompt:
 1. On your machine: `python digest.py out.json --projects katabai,halaqat --per-project 10`. It reads OpenCode sessions read-only, redacts secrets, and prints counts only.
 2. Copy `out.json` and `analyse.py` into the worker container, then run `python analyse.py out.json "label"`.
 
-Advice is kept only when it quotes an AMEERA source verbatim. Audit data is never searched, chatted over or returned by the agent API.
+Problems and their "À faire" come from measurements, causes first (context filled by MCP tools, compaction loops). Advice from
+the base is kept only when its AMEERA source really contains what it names. Audit data is never searched, chatted over or returned by the agent API.

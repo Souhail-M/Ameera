@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 
 SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "<secret>"),
@@ -38,6 +39,16 @@ ERROR_KINDS = [
 ]
 
 
+# Running these again and again is good practice, not a loop.
+CHECKS = re.compile(r"(?i)\b(typecheck|tsc|eslint|lint|tests?|vitest|jest|pytest|playwright|build|git (status|diff|log|show))\b")
+CHANGES_FILES = {"edit", "write", "patch", "apply_patch", "multiedit"}
+
+
+def context_size(tokens: dict) -> int:
+    cache = tokens.get("cache") or {}
+    return (tokens.get("input") or 0) + (cache.get("read") or 0) + (cache.get("write") or 0)
+
+
 def error_kind(message: str) -> str:
     return next((name for name, rx in ERROR_KINDS if rx.search(message)), "autre")
 
@@ -55,10 +66,13 @@ def clip(text: str, n: int) -> str:
 
 def digest(con, session_id: str, title: str) -> dict:
     users, assistant, errors = [], [], []
-    failing, calls, files, kinds = (collections.Counter() for _ in range(4))
-    times, n_tools = [], 0
-    for role, created, data in con.execute(
-            """SELECT json_extract(m.data,'$.role'), p.time_created, p.data FROM part p
+    failing, repeats, files, kinds, reads = (collections.Counter() for _ in range(5))
+    times, n_tools, compactions, start, edits = [], 0, 0, 0, 0
+    after: list[int] = []  # context of the first real call after each automatic compaction
+    waiting = False
+    last_seen: dict[tuple, int] = {}  # call -> number of file changes when it last ran
+    for role, agent, created, data in con.execute(
+            """SELECT json_extract(m.data,'$.role'), json_extract(m.data,'$.agent'), p.time_created, p.data FROM part p
                JOIN message m ON m.id = p.message_id WHERE p.session_id = ? ORDER BY m.time_created, p.id""", (session_id,)):
         part = json.loads(data)
         times.append(created)
@@ -67,10 +81,26 @@ def digest(con, session_id: str, title: str) -> dict:
             text = (part.get("text") or "").strip()
             if text:
                 (users if role == "user" else assistant).append(text)
+        elif kind == "compaction":
+            compactions += bool(part.get("auto"))
+            waiting = True
+        elif kind == "step-finish" and agent != "compaction":
+            size = context_size(part.get("tokens") or {})
+            start = start or size
+            if waiting and size:
+                after.append(size)
+                waiting = False
         elif kind == "tool":
             state = part.get("state") or {}
             n_tools += 1
-            calls[(part.get("tool"), json.dumps(state.get("input"), sort_keys=True, default=str))] += 1
+            tool, args = part.get("tool"), state.get("input") or {}
+            call = (tool, json.dumps(args, sort_keys=True, default=str))
+            if last_seen.get(call) == edits and not CHECKS.search(str(args.get("command") or "")):
+                repeats[call] += 1
+                if tool == "read":
+                    reads[os.path.basename(str(args.get("filePath") or ""))] += 1
+            last_seen[call] = edits
+            edits += tool in CHANGES_FILES and state.get("status") == "completed"
             if state.get("status") == "error":
                 failing[part.get("tool")] += 1
                 first = str(state.get("error") or "").strip().splitlines()
@@ -81,6 +111,7 @@ def digest(con, session_id: str, title: str) -> dict:
             files.update(part.get("files") or [])
     picked = users[1:] if len(users) <= 13 else users[1:6] + users[-8:]
     top_file, top_edits = (files.most_common(1) or [("", 0)])[0]
+    top_read, n_read = (reads.most_common(1) or [("", 0)])[0]
     return {
         "title": clip(title or "(sans titre)", 120),
         "first_request": clip(users[0], 900) if users else "",
@@ -96,7 +127,11 @@ def digest(con, session_id: str, title: str) -> dict:
             "erreurs_outils": sum(failing.values()),
             "outils_en_echec": dict(failing.most_common(3)),
             "erreurs_par_type": dict(kinds),
-            "appels_identiques_repetes": sum(n - 1 for n in calls.values() if n >= 3),
+            "appels_identiques_repetes": sum(repeats.values()),
+            "lecture_la_plus_repetee": f"{redact(top_read)} ({n_read} fois)" if n_read > 1 else "",
+            "compactions": compactions,
+            # what never leaves the context: tool definitions and instructions (an MCP server may connect mid-session)
+            "contexte_fixe": max(start, round(statistics.median(after))) if after else start,
             "fichiers_modifies": len(files),
             "fichier_le_plus_retouche": f"{redact(os.path.basename(top_file))} ({top_edits} fois)" if top_edits > 1 else "",
         },

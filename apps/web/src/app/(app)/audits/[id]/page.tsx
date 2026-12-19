@@ -71,7 +71,16 @@ function AdviceItem({ a, from }: { a: Advice; from?: { id: string; title: string
   );
 }
 
-const NOTHING = "Rien dans ta base ne répond à ce problème : une ressource à capturer.";
+const NOTHING = "Rien dans ta base ne va plus loin sur ce problème.";
+
+function Action({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <p className="rounded-2xl bg-brand-soft px-3 py-2 text-accent-foreground">
+      <span className="font-medium">À faire : </span>{text}
+    </p>
+  );
+}
 
 export default async function AuditPage({
   params,
@@ -141,7 +150,7 @@ export default async function AuditPage({
           <Stat label="Sessions" value={t.sessions} hint={`${t.subagents} sous-agents`} />
           <Stat label="Tes messages" value={t.messages} hint={`${pct(t.corrections, t.messages)} % de corrections`} />
           <Stat label="Appels d'outils" value={t.tools} hint={`${pct(t.toolErrors, t.tools)} % en erreur`} />
-          <Stat label="Appels répétés" value={t.repeated} hint="même appel 3 fois ou plus" />
+          <Stat label="Appels répétés" value={t.repeated} hint={t.compactions ? `${t.compactions} compactions` : "relancés à l'identique"} />
           <Stat label="Conseils" value={t.advice} hint="tirés de ta base" />
         </dl>
         <p className="text-sm text-muted-foreground">
@@ -194,7 +203,7 @@ export default async function AuditPage({
       <section aria-labelledby="problems" className="space-y-3">
         <h2 id="problems" className="text-lg font-semibold tracking-tight">Ce qui n&apos;a pas marché</h2>
         <p className="text-sm text-muted-foreground">
-          Problèmes mesurés dans tes sessions (chiffres calculés, pas devinés), puis ce que tu aurais dû mettre en place selon ta base.
+          Problèmes mesurés dans tes sessions, avec quoi faire. Les conseils tirés de ta base viennent d&apos;un petit modèle local : à vérifier.
         </p>
         {recurring.length === 0 ? (
           <p className="text-sm text-muted-foreground italic">Aucun problème mesuré.</p>
@@ -211,6 +220,7 @@ export default async function AuditPage({
                   </h3>
                   <p className="text-muted-foreground">{p.pourquoi}</p>
                 </div>
+                <Action text={p.action} />
                 <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
                   {p.sessions.slice(0, 4).map((x) => (
                     <li key={x.id}>
@@ -223,7 +233,7 @@ export default async function AuditPage({
                   <p className="text-muted-foreground italic">{NOTHING}</p>
                 ) : (
                   <div className="space-y-2">
-                    <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ce que tu aurais dû mettre en place</p>
+                    <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Pistes de ta base</p>
                     <ul className="space-y-3">
                       {p.advice.map((a) => <AdviceItem key={a.source_id} a={a} from={{ id: a.session_id, title: a.session_title }} />)}
                     </ul>
@@ -263,6 +273,7 @@ export default async function AuditPage({
                       {s.approach && <p><span className="text-muted-foreground">Démarche : </span>{s.approach}</p>}
                       <p className="tabular text-xs text-muted-foreground">
                         {m.minutes ?? 0} min · {m.messages_de_correction ?? 0} corrections · {m.appels_identiques_repetes ?? 0} appels répétés ·{" "}
+                        {m.compactions ? `${m.compactions} compactions · ` : ""}
                         {m.sous_agents ?? 0} sous-agents · {m.fichiers_modifies ?? 0} fichiers modifiés
                         {m.fichier_le_plus_retouche ? `, le plus retouché : ${m.fichier_le_plus_retouche}` : ""}
                       </p>
@@ -280,11 +291,12 @@ export default async function AuditPage({
                             </p>
                             <p className="text-xs text-muted-foreground">Preuve : {p.preuve}</p>
                             {p.pourquoi && <p className="text-muted-foreground">{p.pourquoi}</p>}
+                            <Action text={p.action} />
                             {advice.length === 0 ? (
                               <p className="text-muted-foreground italic">{NOTHING}</p>
                             ) : (
                               <div className="space-y-2 pt-1">
-                                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ce que tu aurais dû mettre en place</p>
+                                <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Pistes de ta base</p>
                                 <ul className="space-y-3">{advice.map((a) => <AdviceItem key={a.source_id} a={a} />)}</ul>
                               </div>
                             )}
